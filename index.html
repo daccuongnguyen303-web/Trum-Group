@@ -20,14 +20,13 @@
 
     // =========================================================================
     // DÁN LINK FIREBASE REALTIME DATABASE CỦA BẠN VÀO GIỮA 2 DẤU NGOẶC KÉP DƯỚI ĐÂY
-    // Ví dụ: "https://trum-group-12345-default-rtdb.asia-southeast1.firebasedatabase.app"
     // =========================================================================
     const FIREBASE_DB_URL = "https://trum-group-default-rtdb.asia-southeast1.firebasedatabase.app";
 
+    const BASE_DB_URL = FIREBASE_DB_URL.replace(/\/+$/, '');
     const IS_CLOUD_ENABLED = FIREBASE_DB_URL.startsWith('https://') && FIREBASE_DB_URL.includes('firebase');
-    const CLOUD_ENDPOINT = IS_CLOUD_ENABLED
-      ? `${FIREBASE_DB_URL.replace(/\/+$/, '')}/trumgroup_data.json`
-      : '';
+    const CLOUD_ENDPOINT = IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data.json` : '';
+    const getCloudFieldEndpoint = (field) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}.json` : '';
 
     const THREAT_MESSAGES = [
       "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!",
@@ -72,6 +71,29 @@
     const numberToBillInput = (num) => {
       if (num === '' || num === null || num === undefined) return '';
       return formatBillInput(String(num).replace('.', ','));
+    };
+
+    // Mã hóa mật khẩu Admin bằng SHA-256 (không lưu mật khẩu gốc trong code hay database)
+    const hashSecret = async (text) => {
+      const salted = `trumgroup_v1::${text}`;
+      if (window.crypto && window.crypto.subtle) {
+        const encoded = new TextEncoder().encode(salted);
+        const hashBuffer = await window.crypto.subtle.digest('SHA-256', encoded);
+        return Array.from(new Uint8Array(hashBuffer))
+          .map(b => b.toString(16).padStart(2, '0'))
+          .join('');
+      }
+      // Dự phòng nếu mở file trực tiếp không qua HTTPS
+      let h1 = 0xdeadbeef;
+      let h2 = 0x41c6ce57;
+      for (let i = 0; i < salted.length; i++) {
+        const ch = salted.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return `fb_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
     };
 
     const loadStorage = (key, fallback) => {
@@ -131,6 +153,13 @@
       const [meals, setMeals] = useState(() => loadStorage('trumgroup_meals', []));
       const [settlements, setSettlements] = useState(() => loadStorage('trumgroup_settlements', []));
 
+      // Trạng thái khóa Admin cho tab Thành viên
+      const [adminHash, setAdminHash] = useState(() => loadStorage('trumgroup_admin_hash', ''));
+      const [isAdmin, setIsAdmin] = useState(false);
+      const [adminModalMode, setAdminModalMode] = useState(null); // null | 'setup' | 'unlock' | 'change'
+      const [adminInput, setAdminInput] = useState({ current: '', next: '', confirm: '' });
+      const [adminModalError, setAdminModalError] = useState('');
+
       const [syncStatus, setSyncStatus] = useState(IS_CLOUD_ENABLED ? 'loading' : 'local');
       const [syncErrorMsg, setSyncErrorMsg] = useState('');
       const [hasLocalDataToPush, setHasLocalDataToPush] = useState(false);
@@ -158,20 +187,30 @@
             const cMembers = Array.isArray(data.members) ? data.members : [];
             const cMeals = Array.isArray(data.meals) ? data.meals : [];
             const cSettlements = Array.isArray(data.settlements) ? data.settlements : [];
+            const cAdminHash = typeof data.adminHash === 'string' ? data.adminHash : '';
+
             setMembers(cMembers);
             setMeals(cMeals);
             setSettlements(cSettlements);
+            setAdminHash(cAdminHash);
+
             saveStorage('trumgroup_members', cMembers);
             saveStorage('trumgroup_meals', cMeals);
             saveStorage('trumgroup_settlements', cSettlements);
+            saveStorage('trumgroup_admin_hash', cAdminHash);
+
+            // Tự khôi phục phiên Admin nếu vẫn trong cùng tab trình duyệt và đúng mật khẩu hiện hành
+            const sessionToken = sessionStorage.getItem('trumgroup_admin_token');
+            setIsAdmin(Boolean(cAdminHash && sessionToken === cAdminHash));
             setHasLocalDataToPush(false);
           } else {
-            // Cloud đang trống: kiểm tra xem máy hiện tại có dữ liệu cũ cần đẩy lên không
             const localM = loadStorage('trumgroup_members', []);
             const localMeals = loadStorage('trumgroup_meals', []);
             if (localM.length > 0 || localMeals.length > 0) {
               setHasLocalDataToPush(true);
             }
+            setAdminHash('');
+            setIsAdmin(false);
           }
           setSyncStatus('synced');
         } catch (err) {
@@ -183,32 +222,23 @@
       useEffect(() => {
         if (IS_CLOUD_ENABLED) {
           fetchFromCloud();
+        } else {
+          const savedHash = loadStorage('trumgroup_admin_hash', '');
+          const sessionToken = sessionStorage.getItem('trumgroup_admin_token');
+          setIsAdmin(Boolean(savedHash && sessionToken === savedHash));
         }
       }, []);
 
-      // Lưu đồng thời xuống localStorage và đẩy lên Google Firebase
-      const persistAll = async (nextMembers, nextMeals, nextSettlements) => {
-        setMembers(nextMembers);
-        setMeals(nextMeals);
-        setSettlements(nextSettlements);
-        saveStorage('trumgroup_members', nextMembers);
-        saveStorage('trumgroup_meals', nextMeals);
-        saveStorage('trumgroup_settlements', nextSettlements);
-
+      // Lưu riêng từng mục (meals / settlements / members / adminHash) để không ghi đè chéo dữ liệu
+      const saveFieldToCloud = async (field, value) => {
         if (!IS_CLOUD_ENABLED) return true;
-
         setSyncStatus('saving');
         setSyncErrorMsg('');
         try {
-          const res = await fetch(CLOUD_ENDPOINT, {
+          const res = await fetch(getCloudFieldEndpoint(field), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              members: nextMembers,
-              meals: nextMeals,
-              settlements: nextSettlements,
-              updatedAt: Date.now()
-            })
+            body: JSON.stringify(value)
           });
           if (!res.ok) {
             throw new Error(res.status === 401 ? 'Không có quyền ghi (Kiểm tra tab Rules trên Firebase)' : `Lỗi lưu HTTP ${res.status}`);
@@ -220,6 +250,35 @@
           setSyncStatus('error');
           setSyncErrorMsg(err.message || 'Lỗi khi lưu lên Firebase');
           alert('Cảnh báo: Chưa lưu được lên Google Firebase (' + err.message + '). Vui lòng kiểm tra lại link hoặc tab Rules!');
+          return false;
+        }
+      };
+
+      // Dùng khi đẩy toàn bộ dữ liệu cũ lần đầu lên Firebase đang trống
+      const pushAllLocalToCloud = async () => {
+        if (!IS_CLOUD_ENABLED) return true;
+        setSyncStatus('saving');
+        setSyncErrorMsg('');
+        try {
+          const res = await fetch(CLOUD_ENDPOINT, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              members,
+              meals,
+              settlements,
+              adminHash: adminHash || '',
+              updatedAt: Date.now()
+            })
+          });
+          if (!res.ok) throw new Error(`Lỗi lưu HTTP ${res.status}`);
+          setHasLocalDataToPush(false);
+          setSyncStatus('synced');
+          return true;
+        } catch (err) {
+          setSyncStatus('error');
+          setSyncErrorMsg(err.message || 'Lỗi khi đẩy dữ liệu');
+          alert('Chưa đẩy được dữ liệu lên Google Firebase: ' + err.message);
           return false;
         }
       };
@@ -244,6 +303,86 @@
         accountName: '',
         qrImage: ''
       });
+
+      // Xử lý mở khóa / thiết lập / đổi mật khẩu Admin
+      const openAdminModal = (mode) => {
+        setAdminModalError('');
+        setAdminInput({ current: '', next: '', confirm: '' });
+        setAdminModalMode(mode);
+      };
+
+      const handleAdminSubmit = async (e) => {
+        e.preventDefault();
+        setAdminModalError('');
+
+        if (adminModalMode === 'setup') {
+          if (adminInput.next.length < 4) {
+            setAdminModalError('Mật khẩu phải có ít nhất 4 ký tự.');
+            return;
+          }
+          if (adminInput.next !== adminInput.confirm) {
+            setAdminModalError('Nhập lại mật khẩu không khớp.');
+            return;
+          }
+          const hashed = await hashSecret(adminInput.next);
+          const ok = await saveFieldToCloud('adminHash', hashed);
+          if (!ok) return;
+          setAdminHash(hashed);
+          saveStorage('trumgroup_admin_hash', hashed);
+          sessionStorage.setItem('trumgroup_admin_token', hashed);
+          setIsAdmin(true);
+          setAdminModalMode(null);
+          alert('Đã thiết lập mật khẩu Admin thành công! Chỉ mình bạn có mật khẩu này mới sửa được Tab Thành viên.');
+          return;
+        }
+
+        if (adminModalMode === 'unlock') {
+          if (!adminInput.current) {
+            setAdminModalError('Vui lòng nhập mật khẩu Admin.');
+            return;
+          }
+          const hashed = await hashSecret(adminInput.current);
+          if (hashed !== adminHash) {
+            setAdminModalError('Mật khẩu Admin không chính xác!');
+            return;
+          }
+          sessionStorage.setItem('trumgroup_admin_token', hashed);
+          setIsAdmin(true);
+          setAdminModalMode(null);
+          return;
+        }
+
+        if (adminModalMode === 'change') {
+          const oldHashed = await hashSecret(adminInput.current);
+          if (oldHashed !== adminHash) {
+            setAdminModalError('Mật khẩu hiện tại không đúng!');
+            return;
+          }
+          if (adminInput.next.length < 4) {
+            setAdminModalError('Mật khẩu mới phải có ít nhất 4 ký tự.');
+            return;
+          }
+          if (adminInput.next !== adminInput.confirm) {
+            setAdminModalError('Nhập lại mật khẩu mới không khớp.');
+            return;
+          }
+          const newHashed = await hashSecret(adminInput.next);
+          const ok = await saveFieldToCloud('adminHash', newHashed);
+          if (!ok) return;
+          setAdminHash(newHashed);
+          saveStorage('trumgroup_admin_hash', newHashed);
+          sessionStorage.setItem('trumgroup_admin_token', newHashed);
+          setAdminModalMode(null);
+          alert('Đã đổi mật khẩu Admin thành công!');
+        }
+      };
+
+      const handleLockAdmin = () => {
+        sessionStorage.removeItem('trumgroup_admin_token');
+        setIsAdmin(false);
+        setEditingMemberId(null);
+        resetMemberForm();
+      };
 
       // Tính toán công nợ và tự động tối ưu cặp chuyển khoản
       const { stats, transfers, summary } = useMemo(() => {
@@ -367,13 +506,17 @@
           },
           ...settlements
         ];
-        await persistAll(members, meals, nextSettlements);
+        setSettlements(nextSettlements);
+        saveStorage('trumgroup_settlements', nextSettlements);
+        await saveFieldToCloud('settlements', nextSettlements);
       };
 
       const handleDeleteSettlement = async (id) => {
         if (!confirm('Xóa lịch sử thanh toán này (nợ sẽ được tính lại)?')) return;
         const nextSettlements = settlements.filter(x => x.id !== id);
-        await persistAll(members, meals, nextSettlements);
+        setSettlements(nextSettlements);
+        saveStorage('trumgroup_settlements', nextSettlements);
+        await saveFieldToCloud('settlements', nextSettlements);
       };
 
       const handleSaveMeal = async () => {
@@ -384,6 +527,7 @@
         if (mealForm.participants.length === 0) return alert('Chọn ít nhất 1 người tham gia!');
 
         let nextMeals;
+        const wasEditing = Boolean(editingMealId);
         if (editingMealId) {
           nextMeals = meals.map(m => m.id === editingMealId ? { ...mealForm, totalBill: billNum, id: editingMealId } : m);
           setEditingMealId(null);
@@ -391,8 +535,10 @@
           nextMeals = [{ ...mealForm, totalBill: billNum, id: 'meal_' + Date.now() }, ...meals];
         }
 
-        const ok = await persistAll(members, nextMeals, settlements);
-        if (ok) alert(editingMealId ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!');
+        setMeals(nextMeals);
+        saveStorage('trumgroup_meals', nextMeals);
+        const ok = await saveFieldToCloud('meals', nextMeals);
+        if (ok) alert(wasEditing ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!');
 
         setMealForm({
           date: todayStr,
@@ -407,10 +553,13 @@
       const handleDeleteMeal = async (id) => {
         if (!confirm('Xóa bữa ăn này?')) return;
         const nextMeals = meals.filter(item => item.id !== id);
-        await persistAll(members, nextMeals, settlements);
+        setMeals(nextMeals);
+        saveStorage('trumgroup_meals', nextMeals);
+        await saveFieldToCloud('meals', nextMeals);
       };
 
       const handleQRUpload = async (e) => {
+        if (!isAdmin) return;
         const file = e.target.files?.[0];
         if (!file) return;
         if (!file.type.startsWith('image/')) {
@@ -431,6 +580,7 @@
       };
 
       const handleSaveMember = async () => {
+        if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền chỉnh sửa.');
         if (!memberForm.name.trim()) return alert('Nhập họ tên / biệt danh thành viên!');
         const cleanBank = memberForm.bankId.trim().toUpperCase();
         const cleanAcc = memberForm.accountNo.trim();
@@ -462,15 +612,20 @@
           ];
         }
 
-        const ok = await persistAll(nextMembers, meals, settlements);
+        setMembers(nextMembers);
+        saveStorage('trumgroup_members', nextMembers);
+        const ok = await saveFieldToCloud('members', nextMembers);
         if (ok) alert(wasEditing ? 'Đã cập nhật thông tin thành viên!' : 'Đã thêm thành viên mới!');
         resetMemberForm();
       };
 
       const handleDeleteMember = async (m) => {
+        if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền xóa.');
         if (!confirm(`Xóa thành viên ${m.name}?`)) return;
         const nextMembers = members.filter(item => item.id !== m.id);
-        await persistAll(nextMembers, meals, settlements);
+        setMembers(nextMembers);
+        saveStorage('trumgroup_members', nextMembers);
+        await saveFieldToCloud('members', nextMembers);
       };
 
       const parsedMealBill = parseBillInput(mealForm.totalBill);
@@ -535,7 +690,7 @@
                 { id: 'thongbao', label: '📢 1. Thông báo đòi nợ' },
                 { id: 'chiatien', label: '🍜 2. Chia tiền ăn' },
                 { id: 'congno', label: '📊 3. Công nợ' },
-                { id: 'thanhvien', label: `👥 4. Thành viên (${members.length})` },
+                { id: 'thanhvien', label: `${isAdmin ? '🔓' : '🔒'} 4. Thành viên (${members.length})` },
               ].map(t => (
                 <button
                   key={t.id}
@@ -562,7 +717,7 @@
                 <span>📦 Phát hiện dữ liệu cũ đang lưu trên máy này ({members.length} thành viên, {meals.length} bữa ăn) nhưng trên Google Firebase đang trống.</span>
                 <button
                   onClick={async () => {
-                    const ok = await persistAll(members, meals, settlements);
+                    const ok = await pushAllLocalToCloud();
                     if (ok) alert('Đã đẩy toàn bộ dữ liệu cũ lên Google Firebase thành công!');
                   }}
                   className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs shadow"
@@ -973,120 +1128,180 @@
               </div>
             )}
 
-            {/* TAB 4: THÀNH VIÊN */}
+            {/* TAB 4: THÀNH VIÊN (KHÓA CHỈNH SỬA — CHỈ ADMIN ĐƯỢC SỬA) */}
             {activeTab === 'thanhvien' && (
               <div className="space-y-6">
-                <div className="bg-white p-5 rounded-2xl shadow-sm border border-emerald-900/10 space-y-4">
-                  <div className="flex justify-between items-center">
-                    <h3 className="text-base font-bold text-emerald-900">
-                      {editingMemberId ? '✏️ Chỉnh Sửa Thông Tin Thành Viên' : '+ Thêm Thành Viên Trùm Group'}
-                    </h3>
-                    {editingMemberId && (
-                      <button
-                        onClick={() => {
-                          setEditingMemberId(null);
-                          resetMemberForm();
-                        }}
-                        className="text-xs text-rose-600 font-bold underline"
-                      >
-                        Hủy sửa
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                    <div>
-                      <label className="text-xs font-semibold text-slate-500 block mb-1">Họ tên / Biệt danh *</label>
-                      <input
-                        type="text"
-                        placeholder="VD: Minh Béo"
-                        value={memberForm.name}
-                        onChange={e => setMemberForm({ ...memberForm, name: e.target.value })}
-                        className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-500 block mb-1">Ngân hàng (VCB, TCB, MB...)</label>
-                      <input
-                        type="text"
-                        placeholder="VCB"
-                        value={memberForm.bankId}
-                        onChange={e => setMemberForm({ ...memberForm, bankId: e.target.value })}
-                        className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-500 block mb-1">Số tài khoản (STK)</label>
-                      <input
-                        type="text"
-                        placeholder="0123456789"
-                        value={memberForm.accountNo}
-                        onChange={e => setMemberForm({ ...memberForm, accountNo: e.target.value })}
-                        className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-500 block mb-1">Tên chủ TK (Không dấu)</label>
-                      <input
-                        type="text"
-                        placeholder="NGUYEN VAN A"
-                        value={memberForm.accountName}
-                        onChange={e => setMemberForm({ ...memberForm, accountName: e.target.value })}
-                        className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase"
-                      />
-                    </div>
-                  </div>
-
-                  {/* KHUNG UPLOAD ẢNH QR */}
-                  <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-700 block">
-                        📷 Ảnh QR chuyển khoản (Tùy chọn — Ngân hàng, MoMo, ZaloPay...)
-                      </label>
-                      <p className="text-[11px] text-slate-500">
-                        Ảnh được tự động nén gọn và đồng bộ lên Google Firebase để cả nhóm mở ra quét trực tiếp.
-                      </p>
-                      <input
-                        ref={qrFileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleQRUpload}
-                        className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-100 file:text-emerald-900 hover:file:bg-emerald-200 cursor-pointer pt-1"
-                      />
-                    </div>
-
-                    {memberForm.qrImage && (
-                      <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-slate-200 shadow-sm shrink-0">
-                        <img
-                          src={memberForm.qrImage}
-                          alt="Xem trước QR"
-                          className="w-16 h-16 object-contain rounded-lg border border-slate-100"
-                        />
-                        <div className="space-y-1">
-                          <span className="text-[11px] font-bold text-emerald-700 block">✓ Đã chọn ảnh</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMemberForm(prev => ({ ...prev, qrImage: '' }));
-                              if (qrFileInputRef.current) qrFileInputRef.current.value = '';
-                            }}
-                            className="text-[11px] text-rose-600 font-bold hover:underline"
-                          >
-                            Xóa ảnh này
-                          </button>
-                        </div>
+                {/* THANH TRẠNG THÁI BẢO VỆ ADMIN */}
+                {!isAdmin ? (
+                  <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="text-2xl leading-none mt-0.5">🔒</div>
+                      <div>
+                        <h3 className="text-sm font-black uppercase tracking-wide text-amber-300">
+                          Tab Thành Viên & Ngân Hàng Đang Được Khóa
+                        </h3>
+                        <p className="text-xs text-slate-300 mt-0.5">
+                          Chế độ chỉ xem nhằm tránh thay đổi nhầm số tài khoản và ảnh QR. Chỉ Admin (người quản lý quỹ) mới mở khóa chỉnh sửa được.
+                        </p>
                       </div>
-                    )}
+                    </div>
+                    <button
+                      disabled={syncStatus === 'loading'}
+                      onClick={() => openAdminModal(adminHash ? 'unlock' : 'setup')}
+                      className="px-4 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-black whitespace-nowrap shadow shrink-0"
+                    >
+                      {syncStatus === 'loading'
+                        ? '⏳ Đang tải...'
+                        : adminHash
+                          ? '🔑 Mở khóa Admin'
+                          : '🔐 Tạo mật khẩu Admin'}
+                    </button>
                   </div>
+                ) : (
+                  <div className="bg-emerald-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="text-2xl leading-none">🔓</div>
+                      <div>
+                        <h3 className="text-sm font-black uppercase tracking-wide text-emerald-200">
+                          Đã Mở Khóa Quyền Admin
+                        </h3>
+                        <p className="text-xs text-emerald-100/80 mt-0.5">
+                          Bạn có thể thêm, sửa, xóa thành viên, số tài khoản và ảnh QR. Nhớ bấm "Khóa lại" sau khi xong.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => openAdminModal('change')}
+                        className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 border border-emerald-600 text-white rounded-xl text-xs font-bold"
+                      >
+                        🔑 Đổi mật khẩu
+                      </button>
+                      <button
+                        onClick={handleLockAdmin}
+                        className="px-3.5 py-1.5 bg-white hover:bg-slate-100 text-emerald-950 rounded-xl text-xs font-black shadow"
+                      >
+                        🔒 Khóa lại
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-                  <button
-                    onClick={handleSaveMember}
-                    className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow"
-                  >
-                    {editingMemberId ? 'Cập Nhật Thông Tin' : 'Thêm Thành Viên Vào Nhóm'}
-                  </button>
-                </div>
+                {/* KHUNG THÊM / SỬA THÀNH VIÊN (CHỈ HIỆN KHI ĐÃ MỞ KHÓA ADMIN) */}
+                {isAdmin && (
+                  <div className="bg-white p-5 rounded-2xl shadow-sm border border-emerald-900/10 space-y-4">
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-base font-bold text-emerald-900">
+                        {editingMemberId ? '✏️ Chỉnh Sửa Thông Tin Thành Viên' : '+ Thêm Thành Viên Trùm Group'}
+                      </h3>
+                      {editingMemberId && (
+                        <button
+                          onClick={() => {
+                            setEditingMemberId(null);
+                            resetMemberForm();
+                          }}
+                          className="text-xs text-rose-600 font-bold underline"
+                        >
+                          Hủy sửa
+                        </button>
+                      )}
+                    </div>
 
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-500 block mb-1">Họ tên / Biệt danh *</label>
+                        <input
+                          type="text"
+                          placeholder="VD: Minh Béo"
+                          value={memberForm.name}
+                          onChange={e => setMemberForm({ ...memberForm, name: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-500 block mb-1">Ngân hàng (VCB, TCB, MB...)</label>
+                        <input
+                          type="text"
+                          placeholder="VCB"
+                          value={memberForm.bankId}
+                          onChange={e => setMemberForm({ ...memberForm, bankId: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-500 block mb-1">Số tài khoản (STK)</label>
+                        <input
+                          type="text"
+                          placeholder="0123456789"
+                          value={memberForm.accountNo}
+                          onChange={e => setMemberForm({ ...memberForm, accountNo: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-500 block mb-1">Tên chủ TK (Không dấu)</label>
+                        <input
+                          type="text"
+                          placeholder="NGUYEN VAN A"
+                          value={memberForm.accountName}
+                          onChange={e => setMemberForm({ ...memberForm, accountName: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase"
+                        />
+                      </div>
+                    </div>
+
+                    {/* KHUNG UPLOAD ẢNH QR */}
+                    <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-slate-700 block">
+                          📷 Ảnh QR chuyển khoản (Tùy chọn — Ngân hàng, MoMo, ZaloPay...)
+                        </label>
+                        <p className="text-[11px] text-slate-500">
+                          Ảnh được tự động nén gọn và đồng bộ lên Google Firebase để cả nhóm mở ra quét trực tiếp.
+                        </p>
+                        <input
+                          ref={qrFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleQRUpload}
+                          className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-100 file:text-emerald-900 hover:file:bg-emerald-200 cursor-pointer pt-1"
+                        />
+                      </div>
+
+                      {memberForm.qrImage && (
+                        <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-slate-200 shadow-sm shrink-0">
+                          <img
+                            src={memberForm.qrImage}
+                            alt="Xem trước QR"
+                            className="w-16 h-16 object-contain rounded-lg border border-slate-100"
+                          />
+                          <div className="space-y-1">
+                            <span className="text-[11px] font-bold text-emerald-700 block">✓ Đã chọn ảnh</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMemberForm(prev => ({ ...prev, qrImage: '' }));
+                                if (qrFileInputRef.current) qrFileInputRef.current.value = '';
+                              }}
+                              className="text-[11px] text-rose-600 font-bold hover:underline"
+                            >
+                              Xóa ảnh này
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={handleSaveMember}
+                      className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow"
+                    >
+                      {editingMemberId ? 'Cập Nhật Thông Tin' : 'Thêm Thành Viên Vào Nhóm'}
+                    </button>
+                  </div>
+                )}
+
+                {/* DANH SÁCH THÀNH VIÊN (MỌI NGƯỜI ĐƯỢC XEM & QUÉT QR, CHỈ ADMIN MỚI CÓ NÚT SỬA/XÓA) */}
                 <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-900/10 overflow-x-auto">
                   <h3 className="text-base font-bold mb-3 text-emerald-950">Danh Sách Thành Viên Trùm Group ({members.length})</h3>
                   <table className="w-full text-left text-sm whitespace-nowrap">
@@ -1101,7 +1316,13 @@
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {members.length === 0 ? (
-                        <tr><td colSpan="5" className="text-center py-6 text-slate-400">Chưa có thành viên nào. Hãy thêm ở khung bên trên!</td></tr>
+                        <tr>
+                          <td colSpan="5" className="text-center py-6 text-slate-400">
+                            {isAdmin
+                              ? 'Chưa có thành viên nào. Hãy thêm ở khung bên trên!'
+                              : 'Chưa có thành viên nào. Vui lòng liên hệ Admin để cập nhật danh sách.'}
+                          </td>
+                        </tr>
                       ) : members.map(m => {
                         const canShowQR = Boolean(m.qrImage || (m.bankId && m.accountNo));
                         return (
@@ -1126,37 +1347,43 @@
                               )}
                             </td>
                             <td className="py-3 px-3 text-center space-x-1">
-                              {canShowQR && (
+                              {canShowQR ? (
                                 <button
                                   onClick={() => openQRModal(m, 0, `Mã QR của ${m.name}`, 'TrumGroup')}
                                   className="px-2.5 py-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded text-xs font-bold"
                                 >
                                   QR
                                 </button>
+                              ) : (
+                                !isAdmin && <span className="text-xs text-slate-400">-</span>
                               )}
-                              <button
-                                onClick={() => {
-                                  setEditingMemberId(m.id);
-                                  setMemberForm({
-                                    name: m.name,
-                                    bankId: m.bankId || '',
-                                    accountNo: m.accountNo || '',
-                                    accountName: m.accountName || '',
-                                    qrImage: m.qrImage || ''
-                                  });
-                                  if (qrFileInputRef.current) qrFileInputRef.current.value = '';
-                                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                                }}
-                                className="px-2.5 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-xs font-bold"
-                              >
-                                Sửa
-                              </button>
-                              <button
-                                onClick={() => handleDeleteMember(m)}
-                                className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
-                              >
-                                Xóa
-                              </button>
+                              {isAdmin && (
+                                <>
+                                  <button
+                                    onClick={() => {
+                                      setEditingMemberId(m.id);
+                                      setMemberForm({
+                                        name: m.name,
+                                        bankId: m.bankId || '',
+                                        accountNo: m.accountNo || '',
+                                        accountName: m.accountName || '',
+                                        qrImage: m.qrImage || ''
+                                      });
+                                      if (qrFileInputRef.current) qrFileInputRef.current.value = '';
+                                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                                    }}
+                                    className="px-2.5 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-xs font-bold"
+                                  >
+                                    Sửa
+                                  </button>
+                                  <button
+                                    onClick={() => handleDeleteMember(m)}
+                                    className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
+                                  >
+                                    Xóa
+                                  </button>
+                                </>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1167,6 +1394,90 @@
               </div>
             )}
           </main>
+
+          {/* MODAL MẬT KHẨU ADMIN */}
+          {adminModalMode && (
+            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-slate-200 relative">
+                <button
+                  onClick={() => setAdminModalMode(null)}
+                  className="absolute top-4 right-4 w-8 h-8 bg-slate-100 rounded-full flex items-center justify-center font-bold text-slate-600 hover:bg-slate-200"
+                >
+                  ✕
+                </button>
+
+                <h4 className="font-black text-base text-emerald-950 mb-1 pr-6">
+                  {adminModalMode === 'setup' && '🔐 Tạo Mật Khẩu Admin'}
+                  {adminModalMode === 'unlock' && '🔑 Mở Khóa Quyền Admin'}
+                  {adminModalMode === 'change' && '🔑 Đổi Mật Khẩu Admin'}
+                </h4>
+                <p className="text-xs text-slate-500 mb-4">
+                  {adminModalMode === 'setup' && 'Đặt mật khẩu riêng của bạn để khóa chỉnh sửa STK & QR. Mật khẩu được mã hóa SHA-256 an toàn.'}
+                  {adminModalMode === 'unlock' && 'Nhập mật khẩu Admin để thêm, sửa hoặc xóa thành viên và ảnh QR.'}
+                  {adminModalMode === 'change' && 'Nhập mật khẩu hiện tại và đặt mật khẩu mới.'}
+                </p>
+
+                <form onSubmit={handleAdminSubmit} className="space-y-3">
+                  {(adminModalMode === 'unlock' || adminModalMode === 'change') && (
+                    <div>
+                      <label className="text-xs font-semibold text-slate-600 block mb-1">
+                        {adminModalMode === 'change' ? 'Mật khẩu hiện tại' : 'Mật khẩu Admin'}
+                      </label>
+                      <input
+                        type="password"
+                        autoFocus
+                        placeholder="Nhập mật khẩu..."
+                        value={adminInput.current}
+                        onChange={e => setAdminInput({ ...adminInput, current: e.target.value })}
+                        className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold"
+                      />
+                    </div>
+                  )}
+
+                  {(adminModalMode === 'setup' || adminModalMode === 'change') && (
+                    <>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">Mật khẩu mới (tối thiểu 4 ký tự)</label>
+                        <input
+                          type="password"
+                          autoFocus={adminModalMode === 'setup'}
+                          placeholder="Nhập mật khẩu mới..."
+                          value={adminInput.next}
+                          onChange={e => setAdminInput({ ...adminInput, next: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">Nhập lại mật khẩu mới</label>
+                        <input
+                          type="password"
+                          placeholder="Xác nhận lại mật khẩu..."
+                          value={adminInput.confirm}
+                          onChange={e => setAdminInput({ ...adminInput, confirm: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {adminModalError && (
+                    <div className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                      ⚠️ {adminModalError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow"
+                  >
+                    {adminModalMode === 'setup' && 'Lưu Mật Khẩu & Mở Khóa'}
+                    {adminModalMode === 'unlock' && 'Mở Khóa'}
+                    {adminModalMode === 'change' && 'Cập Nhật Mật Khẩu'}
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
 
           {/* MODAL QR */}
           {activeQR && (
