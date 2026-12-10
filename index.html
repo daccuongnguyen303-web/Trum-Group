@@ -40,6 +40,40 @@
 
     const formatVND = (num) => Math.round(num || 0).toLocaleString('vi-VN') + 'đ';
 
+    const formatBillDisplay = (num) => Number(num || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + 'đ';
+
+    // Định dạng ô nhập Tổng tiền Bill: tách 3 số bằng dấu "." và lẻ đồng bằng dấu ","
+    const formatBillInput = (value) => {
+      if (value === '' || value === null || value === undefined) return '';
+      const cleaned = String(value).replace(/[^\d,]/g, '');
+      if (!cleaned) return '';
+      const commaIdx = cleaned.indexOf(',');
+      let intPart = commaIdx >= 0 ? cleaned.slice(0, commaIdx) : cleaned;
+      const decPart = commaIdx >= 0 ? cleaned.slice(commaIdx + 1).replace(/,/g, '') : null;
+
+      if (intPart.length > 1) {
+        intPart = intPart.replace(/^0+(?=\d)/, '');
+      }
+      if (intPart === '' && decPart !== null) {
+        intPart = '0';
+      }
+      const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      return decPart !== null ? `${formattedInt},${decPart}` : formattedInt;
+    };
+
+    const parseBillInput = (value) => {
+      if (typeof value === 'number') return isNaN(value) ? 0 : value;
+      if (!value) return 0;
+      const normalized = String(value).replace(/\./g, '').replace(',', '.');
+      const num = parseFloat(normalized);
+      return isNaN(num) ? 0 : num;
+    };
+
+    const numberToBillInput = (num) => {
+      if (num === '' || num === null || num === undefined) return '';
+      return formatBillInput(String(num).replace('.', ','));
+    };
+
     const loadStorage = (key, fallback) => {
       try {
         const raw = localStorage.getItem(key);
@@ -343,7 +377,7 @@
       };
 
       const handleSaveMeal = async () => {
-        const billNum = Number(mealForm.totalBill);
+        const billNum = parseBillInput(mealForm.totalBill);
         if (!mealForm.title.trim()) return alert('Nhập tên quán hoặc nội dung bữa ăn!');
         if (!billNum || billNum <= 0) return alert('Nhập tổng tiền Bill lớn hơn 0!');
         if (!mealForm.payerId) return alert('Chọn người ứng tiền (chủ chi)!');
@@ -439,8 +473,9 @@
         await persistAll(nextMembers, meals, settlements);
       };
 
-      const previewPerPerson = mealForm.participants.length > 0 && Number(mealForm.totalBill) > 0
-        ? Number(mealForm.totalBill) / mealForm.participants.length
+      const parsedMealBill = parseBillInput(mealForm.totalBill);
+      const previewPerPerson = mealForm.participants.length > 0 && parsedMealBill > 0
+        ? parsedMealBill / mealForm.participants.length
         : 0;
 
       return (
@@ -672,10 +707,11 @@
                     <div>
                       <label className="text-xs font-semibold text-slate-500 block mb-1">Tổng tiền Bill (VNĐ)</label>
                       <input
-                        type="number"
-                        placeholder="0"
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="VD: 1.250.000"
                         value={mealForm.totalBill}
-                        onChange={e => setMealForm({ ...mealForm, totalBill: e.target.value })}
+                        onChange={e => setMealForm({ ...mealForm, totalBill: formatBillInput(e.target.value) })}
                         className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-bold text-emerald-900"
                       />
                     </div>
@@ -798,7 +834,7 @@
                             </td>
                             <td className="py-3 px-3 font-bold text-slate-900">{n.title}</td>
                             <td className="py-3 px-3 text-emerald-800 font-semibold">{payer?.name || 'Đã xóa'}</td>
-                            <td className="py-3 px-3 font-bold text-emerald-950">{formatVND(n.totalBill)}</td>
+                            <td className="py-3 px-3 font-bold text-emerald-950">{formatBillDisplay(n.totalBill)}</td>
                             <td className="py-3 px-3">
                               <span className="underline decoration-dotted cursor-help text-emerald-800 font-bold" title={`Danh sách: ${participantNames}`}>
                                 {count} người
@@ -814,7 +850,7 @@
                                     type: n.type || 'Ăn trưa',
                                     title: n.title,
                                     payerId: n.payerId,
-                                    totalBill: n.totalBill,
+                                    totalBill: numberToBillInput(n.totalBill),
                                     participants: n.participants || []
                                   });
                                   window.scrollTo({ top: 0, behavior: 'smooth' });
