@@ -18,6 +18,17 @@
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef } = React;
 
+    // =========================================================================
+    // DÁN LINK FIREBASE REALTIME DATABASE CỦA BẠN VÀO GIỮA 2 DẤU NGOẶC KÉP DƯỚI ĐÂY
+    // Ví dụ: "https://trum-group-12345-default-rtdb.asia-southeast1.firebasedatabase.app"
+    // =========================================================================
+    const FIREBASE_DB_URL = "DAN_LINK_FIREBASE_CUA_BAN_VAO_DAY";
+
+    const IS_CLOUD_ENABLED = FIREBASE_DB_URL.startsWith('https://') && FIREBASE_DB_URL.includes('firebase');
+    const CLOUD_ENDPOINT = IS_CLOUD_ENABLED
+      ? `${FIREBASE_DB_URL.replace(/\/+$/, '')}/trumgroup_data.json`
+      : '';
+
     const THREAT_MESSAGES = [
       "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!",
       "🔥 Nhắn gửi các đồng chí nợ tiền ăn: Bún chả vẫn thơm, liên hoan vẫn zô nhiệt tình mà tiền thì lẩn đi đâu? Chuyển khoản ngay cho chủ chi kẻo bị bêu tên toàn Trùm Group!",
@@ -38,8 +49,16 @@
       }
     };
 
-    // Tự động nén ảnh QR về kích thước gọn nhẹ (<= 600px) để lưu an toàn trong localStorage
-    const compressImageFile = (file, maxSize = 600) => {
+    const saveStorage = (key, val) => {
+      try {
+        localStorage.setItem(key, JSON.stringify(val));
+      } catch {
+        // Bỏ qua nếu đầy localStorage khi đã có cloud
+      }
+    };
+
+    // Nén ảnh QR gọn nhẹ (<= 500px) giúp đồng bộ Google Firebase nhanh
+    const compressImageFile = (file, maxSize = 500) => {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error('Không đọc được file ảnh'));
@@ -61,11 +80,10 @@
             canvas.width = width;
             canvas.height = height;
             const ctx = canvas.getContext('2d');
-            // Tô nền trắng đề phòng ảnh QR PNG có nền trong suốt
             ctx.fillStyle = '#FFFFFF';
             ctx.fillRect(0, 0, width, height);
             ctx.drawImage(img, 0, 0, width, height);
-            resolve(canvas.toDataURL('image/jpeg', 0.85));
+            resolve(canvas.toDataURL('image/jpeg', 0.8));
           };
           img.src = e.target.result;
         };
@@ -79,6 +97,10 @@
       const [meals, setMeals] = useState(() => loadStorage('trumgroup_meals', []));
       const [settlements, setSettlements] = useState(() => loadStorage('trumgroup_settlements', []));
 
+      const [syncStatus, setSyncStatus] = useState(IS_CLOUD_ENABLED ? 'loading' : 'local');
+      const [syncErrorMsg, setSyncErrorMsg] = useState('');
+      const [hasLocalDataToPush, setHasLocalDataToPush] = useState(false);
+
       const [randomThreat, setRandomThreat] = useState('');
       const [activeQR, setActiveQR] = useState(null);
       const qrFileInputRef = useRef(null);
@@ -86,6 +108,87 @@
       useEffect(() => {
         setRandomThreat(THREAT_MESSAGES[Math.floor(Math.random() * THREAT_MESSAGES.length)]);
       }, []);
+
+      // Tải dữ liệu chung từ Google Firebase
+      const fetchFromCloud = async () => {
+        if (!IS_CLOUD_ENABLED) return;
+        setSyncStatus('loading');
+        setSyncErrorMsg('');
+        try {
+          const res = await fetch(CLOUD_ENDPOINT, { cache: 'no-store' });
+          if (!res.ok) {
+            throw new Error(res.status === 401 ? 'Bị chặn quyền (Kiểm tra lại tab Rules trên Firebase)' : `Lỗi HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          if (data && typeof data === 'object') {
+            const cMembers = Array.isArray(data.members) ? data.members : [];
+            const cMeals = Array.isArray(data.meals) ? data.meals : [];
+            const cSettlements = Array.isArray(data.settlements) ? data.settlements : [];
+            setMembers(cMembers);
+            setMeals(cMeals);
+            setSettlements(cSettlements);
+            saveStorage('trumgroup_members', cMembers);
+            saveStorage('trumgroup_meals', cMeals);
+            saveStorage('trumgroup_settlements', cSettlements);
+            setHasLocalDataToPush(false);
+          } else {
+            // Cloud đang trống: kiểm tra xem máy hiện tại có dữ liệu cũ cần đẩy lên không
+            const localM = loadStorage('trumgroup_members', []);
+            const localMeals = loadStorage('trumgroup_meals', []);
+            if (localM.length > 0 || localMeals.length > 0) {
+              setHasLocalDataToPush(true);
+            }
+          }
+          setSyncStatus('synced');
+        } catch (err) {
+          setSyncStatus('error');
+          setSyncErrorMsg(err.message || 'Không kết nối được Firebase');
+        }
+      };
+
+      useEffect(() => {
+        if (IS_CLOUD_ENABLED) {
+          fetchFromCloud();
+        }
+      }, []);
+
+      // Lưu đồng thời xuống localStorage và đẩy lên Google Firebase
+      const persistAll = async (nextMembers, nextMeals, nextSettlements) => {
+        setMembers(nextMembers);
+        setMeals(nextMeals);
+        setSettlements(nextSettlements);
+        saveStorage('trumgroup_members', nextMembers);
+        saveStorage('trumgroup_meals', nextMeals);
+        saveStorage('trumgroup_settlements', nextSettlements);
+
+        if (!IS_CLOUD_ENABLED) return true;
+
+        setSyncStatus('saving');
+        setSyncErrorMsg('');
+        try {
+          const res = await fetch(CLOUD_ENDPOINT, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              members: nextMembers,
+              meals: nextMeals,
+              settlements: nextSettlements,
+              updatedAt: Date.now()
+            })
+          });
+          if (!res.ok) {
+            throw new Error(res.status === 401 ? 'Không có quyền ghi (Kiểm tra tab Rules trên Firebase)' : `Lỗi lưu HTTP ${res.status}`);
+          }
+          setHasLocalDataToPush(false);
+          setSyncStatus('synced');
+          return true;
+        } catch (err) {
+          setSyncStatus('error');
+          setSyncErrorMsg(err.message || 'Lỗi khi lưu lên Firebase');
+          alert('Cảnh báo: Chưa lưu được lên Google Firebase (' + err.message + '). Vui lòng kiểm tra lại link hoặc tab Rules!');
+          return false;
+        }
+      };
 
       const todayStr = new Date().toISOString().split('T')[0];
 
@@ -108,17 +211,7 @@
         qrImage: ''
       });
 
-      useEffect(() => {
-        try {
-          localStorage.setItem('trumgroup_members', JSON.stringify(members));
-        } catch {
-          alert('Bộ nhớ trình duyệt đã đầy! Hãy xóa bớt ảnh QR cũ hoặc dùng ảnh dung lượng nhỏ hơn.');
-        }
-      }, [members]);
-      useEffect(() => { localStorage.setItem('trumgroup_meals', JSON.stringify(meals)); }, [meals]);
-      useEffect(() => { localStorage.setItem('trumgroup_settlements', JSON.stringify(settlements)); }, [settlements]);
-
-      // Tính toán công nợ và tự động tối ưu cặp chuyển khoản (ai trả cho ai)
+      // Tính toán công nợ và tự động tối ưu cặp chuyển khoản
       const { stats, transfers, summary } = useMemo(() => {
         const memberStats = {};
         members.forEach(m => {
@@ -226,11 +319,11 @@
         });
       };
 
-      const handleMarkPaid = (fromId, toId, amount) => {
+      const handleMarkPaid = async (fromId, toId, amount) => {
         const fromName = stats[fromId]?.name || 'Thành viên';
         const toName = stats[toId]?.name || 'Thành viên';
         if (!confirm(`Xác nhận ${fromName} đã chuyển ${formatVND(amount)} cho ${toName}?`)) return;
-        setSettlements([
+        const nextSettlements = [
           {
             id: 'set_' + Date.now(),
             date: new Date().toISOString().split('T')[0],
@@ -239,24 +332,33 @@
             amount: Math.round(amount)
           },
           ...settlements
-        ]);
+        ];
+        await persistAll(members, meals, nextSettlements);
       };
 
-      const handleSaveMeal = () => {
+      const handleDeleteSettlement = async (id) => {
+        if (!confirm('Xóa lịch sử thanh toán này (nợ sẽ được tính lại)?')) return;
+        const nextSettlements = settlements.filter(x => x.id !== id);
+        await persistAll(members, meals, nextSettlements);
+      };
+
+      const handleSaveMeal = async () => {
         const billNum = Number(mealForm.totalBill);
         if (!mealForm.title.trim()) return alert('Nhập tên quán hoặc nội dung bữa ăn!');
         if (!billNum || billNum <= 0) return alert('Nhập tổng tiền Bill lớn hơn 0!');
         if (!mealForm.payerId) return alert('Chọn người ứng tiền (chủ chi)!');
         if (mealForm.participants.length === 0) return alert('Chọn ít nhất 1 người tham gia!');
 
+        let nextMeals;
         if (editingMealId) {
-          setMeals(meals.map(m => m.id === editingMealId ? { ...mealForm, totalBill: billNum, id: editingMealId } : m));
+          nextMeals = meals.map(m => m.id === editingMealId ? { ...mealForm, totalBill: billNum, id: editingMealId } : m);
           setEditingMealId(null);
-          alert('Đã cập nhật bữa ăn!');
         } else {
-          setMeals([{ ...mealForm, totalBill: billNum, id: 'meal_' + Date.now() }, ...meals]);
-          alert('Đã lưu và chia tiền xong!');
+          nextMeals = [{ ...mealForm, totalBill: billNum, id: 'meal_' + Date.now() }, ...meals];
         }
+
+        const ok = await persistAll(members, nextMeals, settlements);
+        if (ok) alert(editingMealId ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!');
 
         setMealForm({
           date: todayStr,
@@ -268,6 +370,12 @@
         });
       };
 
+      const handleDeleteMeal = async (id) => {
+        if (!confirm('Xóa bữa ăn này?')) return;
+        const nextMeals = meals.filter(item => item.id !== id);
+        await persistAll(members, nextMeals, settlements);
+      };
+
       const handleQRUpload = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -276,7 +384,7 @@
           return;
         }
         try {
-          const compressedDataUrl = await compressImageFile(file, 600);
+          const compressedDataUrl = await compressImageFile(file, 500);
           setMemberForm(prev => ({ ...prev, qrImage: compressedDataUrl }));
         } catch (err) {
           alert('Không thể xử lý ảnh QR: ' + err.message);
@@ -288,25 +396,26 @@
         if (qrFileInputRef.current) qrFileInputRef.current.value = '';
       };
 
-      const handleSaveMember = () => {
+      const handleSaveMember = async () => {
         if (!memberForm.name.trim()) return alert('Nhập họ tên / biệt danh thành viên!');
         const cleanBank = memberForm.bankId.trim().toUpperCase();
         const cleanAcc = memberForm.accountNo.trim();
         const cleanAccName = (memberForm.accountName.trim() || memberForm.name.trim()).toUpperCase();
 
+        let nextMembers;
+        const wasEditing = Boolean(editingMemberId);
         if (editingMemberId) {
-          setMembers(members.map(m => m.id === editingMemberId ? {
+          nextMembers = members.map(m => m.id === editingMemberId ? {
             ...m,
             name: memberForm.name.trim(),
             bankId: cleanBank,
             accountNo: cleanAcc,
             accountName: cleanAccName,
             qrImage: memberForm.qrImage || ''
-          } : m));
+          } : m);
           setEditingMemberId(null);
-          alert('Đã cập nhật thông tin thành viên!');
         } else {
-          setMembers([
+          nextMembers = [
             ...members,
             {
               id: 'm_' + Date.now(),
@@ -316,10 +425,18 @@
               accountName: cleanAccName,
               qrImage: memberForm.qrImage || ''
             }
-          ]);
-          alert('Đã thêm thành viên mới!');
+          ];
         }
+
+        const ok = await persistAll(nextMembers, meals, settlements);
+        if (ok) alert(wasEditing ? 'Đã cập nhật thông tin thành viên!' : 'Đã thêm thành viên mới!');
         resetMemberForm();
+      };
+
+      const handleDeleteMember = async (m) => {
+        if (!confirm(`Xóa thành viên ${m.name}?`)) return;
+        const nextMembers = members.filter(item => item.id !== m.id);
+        await persistAll(nextMembers, meals, settlements);
       };
 
       const previewPerPerson = mealForm.participants.length > 0 && Number(mealForm.totalBill) > 0
@@ -329,7 +446,7 @@
       return (
         <div className="min-h-screen bg-slate-100 text-slate-800 pb-16">
           <header className="border-b border-emerald-900/20 bg-emerald-950 text-white shadow-md sticky top-0 z-30">
-            <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
+            <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-2xl bg-white text-emerald-950 flex items-center justify-center font-black text-lg shadow-lg border-2 border-emerald-800">TG</div>
                 <div>
@@ -337,9 +454,44 @@
                   <p className="text-xs text-emerald-300">Quỹ Thanh Toán Tiền Ăn Trưa & Liên Hoan</p>
                 </div>
               </div>
-              <div className="text-right hidden sm:block">
-                <span className="text-[11px] text-emerald-300 uppercase font-semibold block">Tổng nợ chưa thanh toán</span>
-                <span className="text-base font-black text-amber-300">{formatVND(summary.totalUnpaid)}</span>
+
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                  {syncStatus === 'synced' && (
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-800/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-200">
+                      ☁️ Đã đồng bộ Google
+                    </span>
+                  )}
+                  {(syncStatus === 'loading' || syncStatus === 'saving') && (
+                    <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-[11px] font-bold text-amber-200 animate-pulse">
+                      ⏳ {syncStatus === 'loading' ? 'Đang tải...' : 'Đang lưu...'}
+                    </span>
+                  )}
+                  {syncStatus === 'local' && (
+                    <span className="px-2.5 py-1 rounded-full bg-slate-700 text-[11px] font-bold text-slate-300">
+                      ⚠️ Chưa gắn link Firebase
+                    </span>
+                  )}
+                  {syncStatus === 'error' && (
+                    <span className="px-2.5 py-1 rounded-full bg-rose-600/90 text-[11px] font-bold text-white" title={syncErrorMsg}>
+                      ❌ Lỗi đồng bộ
+                    </span>
+                  )}
+                  {IS_CLOUD_ENABLED && (
+                    <button
+                      onClick={fetchFromCloud}
+                      className="px-2.5 py-1 rounded-full bg-emerald-900 hover:bg-emerald-800 border border-emerald-700 text-[11px] font-bold text-white transition-all"
+                      title="Tải lại dữ liệu mới nhất từ Google Firebase"
+                    >
+                      🔄 Làm mới
+                    </button>
+                  )}
+                </div>
+
+                <div className="text-right hidden sm:block border-l border-emerald-800 pl-3">
+                  <span className="text-[11px] text-emerald-300 uppercase font-semibold block">Tổng nợ chưa trả</span>
+                  <span className="text-base font-black text-amber-300">{formatVND(summary.totalUnpaid)}</span>
+                </div>
               </div>
             </div>
 
@@ -362,6 +514,29 @@
           </header>
 
           <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
+            {/* Thông báo lỗi hoặc đẩy dữ liệu cũ lên Google Firebase */}
+            {syncStatus === 'error' && syncErrorMsg && (
+              <div className="bg-rose-100 border border-rose-400 text-rose-900 px-4 py-3 rounded-xl text-xs font-semibold flex flex-wrap justify-between items-center gap-2">
+                <span>❌ Không kết nối được Google Firebase: {syncErrorMsg}</span>
+                <button onClick={fetchFromCloud} className="px-3 py-1 bg-rose-700 text-white rounded-lg font-bold">Thử lại</button>
+              </div>
+            )}
+
+            {hasLocalDataToPush && IS_CLOUD_ENABLED && (
+              <div className="bg-amber-50 border-2 border-amber-400 text-amber-950 px-4 py-3 rounded-2xl text-xs sm:text-sm font-semibold flex flex-wrap justify-between items-center gap-3 shadow-sm">
+                <span>📦 Phát hiện dữ liệu cũ đang lưu trên máy này ({members.length} thành viên, {meals.length} bữa ăn) nhưng trên Google Firebase đang trống.</span>
+                <button
+                  onClick={async () => {
+                    const ok = await persistAll(members, meals, settlements);
+                    if (ok) alert('Đã đẩy toàn bộ dữ liệu cũ lên Google Firebase thành công!');
+                  }}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs shadow"
+                >
+                  ☁️ Đẩy dữ liệu cũ lên Google ngay
+                </button>
+              </div>
+            )}
+
             {/* TAB 1: THÔNG BÁO ĐÒI NỢ */}
             {activeTab === 'thongbao' && (
               <div className="space-y-6">
@@ -649,7 +824,7 @@
                                 Sửa
                               </button>
                               <button
-                                onClick={() => { if (confirm('Xóa bữa ăn này?')) setMeals(meals.filter(item => item.id !== n.id)); }}
+                                onClick={() => handleDeleteMeal(n.id)}
                                 className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
                               >
                                 Xóa
@@ -748,7 +923,7 @@
                           <td className="py-3 px-3 font-black text-emerald-700">{formatVND(s.amount)}</td>
                           <td className="py-3 px-3 text-center">
                             <button
-                              onClick={() => { if (confirm('Xóa lịch sử thanh toán này (nợ sẽ được tính lại)?')) setSettlements(settlements.filter(x => x.id !== s.id)); }}
+                              onClick={() => handleDeleteSettlement(s.id)}
                               className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
                             >
                               Xóa
@@ -833,7 +1008,7 @@
                         📷 Ảnh QR chuyển khoản (Tùy chọn — Ngân hàng, MoMo, ZaloPay...)
                       </label>
                       <p className="text-[11px] text-slate-500">
-                        Nếu tải ảnh QR lên, hệ thống sẽ ưu tiên hiển thị ảnh này khi bấm "Mã QR" (tự động nén gọn để lưu lâu dài).
+                        Ảnh được tự động nén gọn và đồng bộ lên Google Firebase để cả nhóm mở ra quét trực tiếp.
                       </p>
                       <input
                         ref={qrFileInputRef}
@@ -941,7 +1116,7 @@
                                 Sửa
                               </button>
                               <button
-                                onClick={() => { if (confirm(`Xóa thành viên ${m.name}?`)) setMembers(members.filter(item => item.id !== m.id)); }}
+                                onClick={() => handleDeleteMember(m)}
                                 className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
                               >
                                 Xóa
@@ -975,7 +1150,6 @@
                   </p>
                 )}
 
-                {/* Nút chuyển nhanh nếu thành viên có cả ảnh QR tải lên lẫn STK VietQR */}
                 {activeQR.qrImage && activeQR.bankId && activeQR.accountNo && (
                   <div className="inline-flex bg-slate-100 p-1 rounded-xl mb-3 text-xs font-bold">
                     <button
