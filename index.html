@@ -221,6 +221,9 @@
       const [billHoverPopup, setBillHoverPopup] = useState(null);
       const [activeBillModal, setActiveBillModal] = useState(null);
       const [billZoom, setBillZoom] = useState(1);
+      const [billPan, setBillPan] = useState({ x: 0, y: 0 });
+      const [isDraggingBill, setIsDraggingBill] = useState(false);
+      const dragStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0, moved: false });
       const [ocrStatus, setOcrStatus] = useState({ state: 'idle', message: '' });
 
       const qrFileInputRef = useRef(null);
@@ -228,19 +231,98 @@
 
       const openBillModal = (billData) => {
         setBillZoom(1);
+        setBillPan({ x: 0, y: 0 });
+        setIsDraggingBill(false);
         setActiveBillModal(billData);
       };
 
       const closeBillModal = () => {
         setActiveBillModal(null);
         setBillZoom(1);
+        setBillPan({ x: 0, y: 0 });
+        setIsDraggingBill(false);
       };
 
       const adjustBillZoom = (delta) => {
         setBillZoom(prev => {
-          const next = Math.round((prev + delta) * 10) / 10;
-          return Math.min(4, Math.max(1, next));
+          const next = Math.min(4, Math.max(1, Math.round((prev + delta) * 100) / 100));
+          if (next <= 1) setBillPan({ x: 0, y: 0 });
+          return next;
         });
+      };
+
+      const handleBillMouseDown = (e) => {
+        if (billZoom <= 1) return;
+        e.preventDefault();
+        setIsDraggingBill(true);
+        dragStartRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          panX: billPan.x,
+          panY: billPan.y,
+          moved: false
+        };
+      };
+
+      const handleBillMouseMove = (e) => {
+        if (!isDraggingBill) return;
+        const dx = e.clientX - dragStartRef.current.x;
+        const dy = e.clientY - dragStartRef.current.y;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+          dragStartRef.current.moved = true;
+        }
+        setBillPan({
+          x: dragStartRef.current.panX + dx,
+          y: dragStartRef.current.panY + dy
+        });
+      };
+
+      const handleBillMouseUp = () => {
+        setIsDraggingBill(false);
+      };
+
+      const handleBillTouchStart = (e) => {
+        if (billZoom <= 1 || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        setIsDraggingBill(true);
+        dragStartRef.current = {
+          x: t.clientX,
+          y: t.clientY,
+          panX: billPan.x,
+          panY: billPan.y,
+          moved: false
+        };
+      };
+
+      const handleBillTouchMove = (e) => {
+        if (!isDraggingBill || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - dragStartRef.current.x;
+        const dy = t.clientY - dragStartRef.current.y;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+          dragStartRef.current.moved = true;
+        }
+        setBillPan({
+          x: dragStartRef.current.panX + dx,
+          y: dragStartRef.current.panY + dy
+        });
+      };
+
+      const handleBillTouchEnd = () => {
+        setIsDraggingBill(false);
+      };
+
+      const handleBillImageClick = () => {
+        if (dragStartRef.current.moved) {
+          dragStartRef.current.moved = false;
+          return;
+        }
+        if (billZoom < 2) {
+          setBillZoom(2);
+        } else {
+          setBillZoom(1);
+          setBillPan({ x: 0, y: 0 });
+        }
       };
 
       useEffect(() => {
@@ -1719,11 +1801,11 @@
                 alt="Xem trước hóa đơn"
                 className="w-full max-h-64 object-contain rounded-xl bg-white"
               />
-              <div className="text-[10px] text-slate-400 text-center mt-1.5">Bấm để phóng to & zoom xem số tiền</div>
+              <div className="text-[10px] text-slate-400 text-center mt-1.5">Bấm để phóng to & kéo xem số tiền</div>
             </div>
           )}
 
-          {/* MODAL XEM ẢNH HÓA ĐƠN TOÀN MÀN HÌNH + ZOOM */}
+          {/* MODAL XEM ẢNH HÓA ĐƠN TOÀN MÀN HÌNH + ZOOM & KÉO CHUỘT (NHƯ WINDOWS PHOTOS) */}
           {activeBillModal && (
             <div
               onClick={closeBillModal}
@@ -1754,7 +1836,7 @@
                     </button>
                     <button
                       type="button"
-                      onClick={() => setBillZoom(1)}
+                      onClick={() => { setBillZoom(1); setBillPan({ x: 0, y: 0 }); }}
                       className="px-3 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-xs min-w-[60px]"
                       title="Đưa về kích thước gốc 100%"
                     >
@@ -1785,22 +1867,35 @@
                     e.preventDefault();
                     adjustBillZoom(e.deltaY < 0 ? 0.25 : -0.25);
                   }}
-                  className="w-full max-h-[78vh] overflow-auto rounded-2xl bg-slate-900/60 border border-white/10 p-2 flex justify-center items-start"
+                  onMouseDown={handleBillMouseDown}
+                  onMouseMove={handleBillMouseMove}
+                  onMouseUp={handleBillMouseUp}
+                  onMouseLeave={handleBillMouseUp}
+                  onTouchStart={handleBillTouchStart}
+                  onTouchMove={handleBillTouchMove}
+                  onTouchEnd={handleBillTouchEnd}
+                  className={`w-full h-[76vh] overflow-hidden rounded-2xl bg-slate-900/70 border border-white/10 flex items-center justify-center select-none touch-none ${
+                    billZoom > 1
+                      ? (isDraggingBill ? 'cursor-grabbing' : 'cursor-grab')
+                      : 'cursor-zoom-in'
+                  }`}
                 >
                   <img
                     src={activeBillModal.image}
                     alt="Ảnh hóa đơn toàn màn hình"
-                    onClick={() => setBillZoom(prev => (prev < 2 ? 2 : 1))}
-                    style={billZoom > 1 ? { width: `${billZoom * 100}%`, maxWidth: 'none' } : undefined}
-                    className={`rounded-xl shadow-2xl bg-white transition-all duration-150 ${
-                      billZoom > 1
-                        ? 'h-auto cursor-zoom-out'
-                        : 'max-w-full max-h-[74vh] object-contain cursor-zoom-in'
+                    draggable={false}
+                    onClick={handleBillImageClick}
+                    style={{
+                      transform: `translate(${billPan.x}px, ${billPan.y}px) scale(${billZoom})`,
+                      transformOrigin: 'center center'
+                    }}
+                    className={`max-w-full max-h-full object-contain rounded-xl shadow-2xl bg-white ${
+                      isDraggingBill ? 'transition-none' : 'transition-transform duration-150'
                     }`}
                   />
                 </div>
                 <p className="text-[11px] text-slate-400 mt-2">
-                  Bấm trực tiếp vào ảnh để phóng to 200%, dùng nút + / − hoặc cuộn chuột để zoom (tối đa 400%).
+                  Cuộn chuột hoặc bấm + / − để zoom (tối đa 400%). Khi đã zoom, giữ chuột trái và kéo để di chuyển tới đoạn cần đọc.
                 </p>
               </div>
             </div>
