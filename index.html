@@ -220,10 +220,28 @@
       const [participantPopup, setParticipantPopup] = useState(null);
       const [billHoverPopup, setBillHoverPopup] = useState(null);
       const [activeBillModal, setActiveBillModal] = useState(null);
+      const [billZoom, setBillZoom] = useState(1);
       const [ocrStatus, setOcrStatus] = useState({ state: 'idle', message: '' });
 
       const qrFileInputRef = useRef(null);
       const billFileInputRef = useRef(null);
+
+      const openBillModal = (billData) => {
+        setBillZoom(1);
+        setActiveBillModal(billData);
+      };
+
+      const closeBillModal = () => {
+        setActiveBillModal(null);
+        setBillZoom(1);
+      };
+
+      const adjustBillZoom = (delta) => {
+        setBillZoom(prev => {
+          const next = Math.round((prev + delta) * 10) / 10;
+          return Math.min(4, Math.max(1, next));
+        });
+      };
 
       useEffect(() => {
         setRandomThreat(THREAT_MESSAGES[Math.floor(Math.random() * THREAT_MESSAGES.length)]);
@@ -1017,14 +1035,14 @@
                       <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-emerald-200 shadow-sm shrink-0">
                         <button
                           type="button"
-                          onClick={() => setActiveBillModal({
+                          onClick={() => openBillModal({
                             image: mealForm.billImage,
                             title: mealForm.title || 'Xem trước hóa đơn',
                             date: mealForm.date,
                             totalBill: parseBillInput(mealForm.totalBill)
                           })}
                           className="block rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-emerald-500 transition-all"
-                          title="Bấm để xem ảnh hóa đơn toàn màn hình"
+                          title="Bấm để xem ảnh hóa đơn toàn màn hình & phóng to"
                         >
                           <img
                             src={mealForm.billImage}
@@ -1232,7 +1250,7 @@
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setBillHoverPopup(null);
-                                    setActiveBillModal({
+                                    openBillModal({
                                       image: n.billImage,
                                       title: n.title,
                                       date: n.date,
@@ -1240,7 +1258,7 @@
                                     });
                                   }}
                                   className="px-2.5 py-1 rounded-lg border bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200 font-bold text-xs transition-all cursor-pointer"
-                                  title="Di chuột xem trước hoặc bấm để xem toàn màn hình"
+                                  title="Di chuột xem trước hoặc bấm để phóng to"
                                 >
                                   🧾 Xem bill
                                 </button>
@@ -1701,41 +1719,89 @@
                 alt="Xem trước hóa đơn"
                 className="w-full max-h-64 object-contain rounded-xl bg-white"
               />
-              <div className="text-[10px] text-slate-400 text-center mt-1.5">Bấm để phóng to toàn màn hình</div>
+              <div className="text-[10px] text-slate-400 text-center mt-1.5">Bấm để phóng to & zoom xem số tiền</div>
             </div>
           )}
 
-          {/* MODAL XEM ẢNH HÓA ĐƠN TOÀN MÀN HÌNH */}
+          {/* MODAL XEM ẢNH HÓA ĐƠN TOÀN MÀN HÌNH + ZOOM */}
           {activeBillModal && (
             <div
-              onClick={() => setActiveBillModal(null)}
-              className="fixed inset-0 bg-slate-950/90 backdrop-blur-sm flex flex-col items-center justify-center z-50 p-4"
+              onClick={closeBillModal}
+              className="fixed inset-0 bg-slate-950/90 backdrop-blur-sm flex flex-col items-center justify-center z-50 p-3 sm:p-4"
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="relative w-full max-w-4xl max-h-[92vh] flex flex-col items-center"
+                className="relative w-full max-w-5xl max-h-[94vh] flex flex-col items-center"
               >
-                <div className="w-full flex items-center justify-between text-white mb-3 px-1">
-                  <div className="min-w-0 pr-4">
+                <div className="w-full flex flex-wrap items-center justify-between gap-2 text-white mb-3 px-1">
+                  <div className="min-w-0 pr-2">
                     <h4 className="font-black text-base truncate">🧾 {activeBillModal.title}</h4>
                     <p className="text-xs text-slate-300">
                       {activeBillModal.date}
                       {activeBillModal.totalBill > 0 ? ` • Tổng Bill: ${formatBillDisplay(activeBillModal.totalBill)}` : ''}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveBillModal(null)}
-                    className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white font-black flex items-center justify-center shrink-0"
-                  >
-                    ✕
-                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => adjustBillZoom(-0.5)}
+                      disabled={billZoom <= 1}
+                      className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white font-black text-base flex items-center justify-center"
+                      title="Thu nhỏ"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillZoom(1)}
+                      className="px-3 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-xs min-w-[60px]"
+                      title="Đưa về kích thước gốc 100%"
+                    >
+                      {Math.round(billZoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => adjustBillZoom(0.5)}
+                      disabled={billZoom >= 4}
+                      className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white font-black text-base flex items-center justify-center"
+                      title="Phóng to"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closeBillModal}
+                      className="w-9 h-9 ml-1 rounded-full bg-white/15 hover:bg-white/25 text-white font-black flex items-center justify-center"
+                      title="Đóng"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
-                <img
-                  src={activeBillModal.image}
-                  alt="Ảnh hóa đơn toàn màn hình"
-                  className="max-w-full max-h-[82vh] object-contain rounded-2xl shadow-2xl bg-white"
-                />
+
+                <div
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    adjustBillZoom(e.deltaY < 0 ? 0.25 : -0.25);
+                  }}
+                  className="w-full max-h-[78vh] overflow-auto rounded-2xl bg-slate-900/60 border border-white/10 p-2 flex justify-center items-start"
+                >
+                  <img
+                    src={activeBillModal.image}
+                    alt="Ảnh hóa đơn toàn màn hình"
+                    onClick={() => setBillZoom(prev => (prev < 2 ? 2 : 1))}
+                    style={billZoom > 1 ? { width: `${billZoom * 100}%`, maxWidth: 'none' } : undefined}
+                    className={`rounded-xl shadow-2xl bg-white transition-all duration-150 ${
+                      billZoom > 1
+                        ? 'h-auto cursor-zoom-out'
+                        : 'max-w-full max-h-[74vh] object-contain cursor-zoom-in'
+                    }`}
+                  />
+                </div>
+                <p className="text-[11px] text-slate-400 mt-2">
+                  Bấm trực tiếp vào ảnh để phóng to 200%, dùng nút + / − hoặc cuộn chuột để zoom (tối đa 400%).
+                </p>
               </div>
             </div>
           )}
