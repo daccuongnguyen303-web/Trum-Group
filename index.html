@@ -45,6 +45,14 @@
 
     const formatBillDisplay = (num) => Number(num || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + 'đ';
 
+    // Làm tròn lên phần chia mỗi người (VD: 10.000 / 3 = 3.334đ)
+    const calcPerPersonShare = (bill, count) => {
+      const b = Number(bill || 0);
+      const c = Number(count || 0);
+      if (b <= 0 || c <= 0) return 0;
+      return Math.ceil(b / c);
+    };
+
     // Định dạng ô nhập Tổng tiền Bill: tách 3 số bằng dấu "." và lẻ đồng bằng dấu ","
     const formatBillInput = (value) => {
       if (value === '' || value === null || value === undefined) return '';
@@ -644,6 +652,7 @@
       };
 
       // Tính toán công nợ và tự động tối ưu cặp chuyển khoản
+      // Làm tròn lên phần chia mỗi người (VD: 10.000 / 3 = 3.334đ), phần chênh lệch lẻ (< 100đ) do người ứng tiền chịu
       const { stats, transfers, summary } = useMemo(() => {
         const memberStats = {};
         members.forEach(m => {
@@ -670,12 +679,26 @@
           if (memberStats[item.payerId]) {
             memberStats[item.payerId].paidOut += bill;
           }
+
           const validParticipants = (item.participants || []).filter(pid => memberStats[pid]);
-          const count = validParticipants.length || 1;
-          const share = bill / count;
-          validParticipants.forEach(pid => {
-            memberStats[pid].consumed += share;
-          });
+          const count = validParticipants.length;
+          if (count > 0) {
+            const share = calcPerPersonShare(bill, count);
+            const diff = bill - share * count; // Số tiền chia lẻ (thường < 100đ)
+            const payerInMeal = validParticipants.includes(item.payerId);
+
+            validParticipants.forEach(pid => {
+              if (payerInMeal && pid === item.payerId && Math.abs(diff) < 100) {
+                memberStats[pid].consumed += (share + diff);
+              } else {
+                memberStats[pid].consumed += share;
+              }
+            });
+
+            if (!payerInMeal && memberStats[item.payerId] && Math.abs(diff) < 100) {
+              memberStats[item.payerId].consumed += diff;
+            }
+          }
         });
 
         settlements.forEach(s => {
@@ -884,9 +907,7 @@
       };
 
       const parsedMealBill = parseBillInput(mealForm.totalBill);
-      const previewPerPerson = mealForm.participants.length > 0 && parsedMealBill > 0
-        ? parsedMealBill / mealForm.participants.length
-        : 0;
+      const previewPerPerson = calcPerPersonShare(parsedMealBill, mealForm.participants.length);
 
       return (
         <div className="min-h-screen bg-slate-100 text-slate-800 pb-16">
@@ -1301,7 +1322,7 @@
                         const payer = members.find(m => m.id === n.payerId);
                         const rawParticipants = Array.isArray(n.participants) ? n.participants : [];
                         const count = rawParticipants.length || 1;
-                        const perPerson = Number(n.totalBill || 0) / count;
+                        const perPerson = calcPerPersonShare(n.totalBill, count);
                         const participantNamesList = rawParticipants.map(
                           pid => members.find(m => m.id === pid)?.name || 'Thành viên đã xóa'
                         );
