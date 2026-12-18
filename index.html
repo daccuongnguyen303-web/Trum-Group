@@ -29,6 +29,9 @@
     const CLOUD_ENDPOINT = IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data.json` : '';
     const getCloudFieldEndpoint = (field) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}.json` : '';
 
+    // Ngưỡng bỏ qua nợ lẻ do chênh lệch làm tròn (< 100đ coi như đã hết nợ)
+    const DEBT_IGNORE_THRESHOLD = 100;
+
     const THREAT_MESSAGES = [
       "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!",
       "🔥 Nhắn gửi các đồng chí nợ tiền ăn: Bún chả vẫn thơm, liên hoan vẫn zô nhiệt tình mà tiền thì lẩn đi đâu? Chuyển khoản ngay cho chủ chi kẻo bị bêu tên toàn Trùm Group!",
@@ -97,7 +100,6 @@
         return matches
           .map(m => {
             const digitsOnly = m.replace(/[^\d]/g, '');
-            // Tránh nhận nhầm số điện thoại (bắt đầu bằng 0 và dài >= 9 số)
             if (digitsOnly.startsWith('0') && digitsOnly.length >= 9) return 0;
             const num = parseInt(digitsOnly, 10);
             return isNaN(num) ? 0 : num;
@@ -123,7 +125,6 @@
       });
 
       if (keywordCandidates.length > 0) {
-        // Ưu tiên dòng tổng nằm gần cuối hóa đơn nhất
         return keywordCandidates[keywordCandidates.length - 1].amount;
       }
       if (allCandidates.length > 0) {
@@ -142,7 +143,6 @@
           .map(b => b.toString(16).padStart(2, '0'))
           .join('');
       }
-      // Dự phòng nếu mở file trực tiếp không qua HTTPS
       let h1 = 0xdeadbeef;
       let h2 = 0x41c6ce57;
       for (let i = 0; i < salted.length; i++) {
@@ -215,7 +215,7 @@
       // Trạng thái khóa Admin cho tab Thành viên
       const [adminHash, setAdminHash] = useState(() => loadStorage('trumgroup_admin_hash', ''));
       const [isAdmin, setIsAdmin] = useState(false);
-      const [adminModalMode, setAdminModalMode] = useState(null); // null | 'setup' | 'unlock' | 'change'
+      const [adminModalMode, setAdminModalMode] = useState(null);
       const [adminInput, setAdminInput] = useState({ current: '', next: '', confirm: '' });
       const [adminModalError, setAdminModalError] = useState('');
 
@@ -337,7 +337,6 @@
         setRandomThreat(THREAT_MESSAGES[Math.floor(Math.random() * THREAT_MESSAGES.length)]);
       }, []);
 
-      // Đóng khung xem danh sách người tham gia / xem trước bill khi cuộn trang hoặc bấm ra ngoài
       useEffect(() => {
         if (!participantPopup && !billHoverPopup) return;
         const handleClose = () => {
@@ -439,7 +438,6 @@
         }
       }, []);
 
-      // Lưu riêng từng mục (meals / settlements / members / adminHash) để không ghi đè chéo dữ liệu
       const saveFieldToCloud = async (field, value) => {
         if (!IS_CLOUD_ENABLED) return true;
         setSyncStatus('saving');
@@ -464,7 +462,6 @@
         }
       };
 
-      // Dùng khi đẩy toàn bộ dữ liệu cũ lần đầu lên Firebase đang trống
       const pushAllLocalToCloud = async () => {
         if (!IS_CLOUD_ENABLED) return true;
         setSyncStatus('saving');
@@ -515,7 +512,6 @@
         qrImage: ''
       });
 
-      // Xử lý upload ảnh hóa đơn + AI OCR tự động đọc tổng tiền
       const handleBillUpload = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -571,7 +567,6 @@
         if (billFileInputRef.current) billFileInputRef.current.value = '';
       };
 
-      // Xử lý mở khóa / thiết lập / đổi mật khẩu Admin
       const openAdminModal = (mode) => {
         setAdminModalError('');
         setAdminInput({ current: '', next: '', confirm: '' });
@@ -651,8 +646,9 @@
         resetMemberForm();
       };
 
-      // Tính toán công nợ và tự động tối ưu cặp chuyển khoản
-      // Làm tròn lên phần chia mỗi người (VD: 10.000 / 3 = 3.334đ), phần chênh lệch lẻ (< 100đ) do người ứng tiền chịu
+      // Tính toán công nợ tối ưu:
+      // 1. Chia làm tròn lên (Math.ceil), chủ chi luôn chịu trọn phần chênh lệch làm tròn để tổng bill khớp 100%.
+      // 2. Bỏ qua hoàn toàn các khoản nợ lẻ < 100đ để không sinh dòng nợ "ma" từ chênh lệch làm tròn.
       const { stats, transfers, summary } = useMemo(() => {
         const memberStats = {};
         members.forEach(m => {
@@ -684,18 +680,18 @@
           const count = validParticipants.length;
           if (count > 0) {
             const share = calcPerPersonShare(bill, count);
-            const diff = bill - share * count; // Số tiền chia lẻ (thường < 100đ)
+            const diff = bill - share * count; // Phần chênh lệch làm tròn luôn dồn về chủ chi
             const payerInMeal = validParticipants.includes(item.payerId);
 
             validParticipants.forEach(pid => {
-              if (payerInMeal && pid === item.payerId && Math.abs(diff) < 100) {
+              if (payerInMeal && pid === item.payerId) {
                 memberStats[pid].consumed += (share + diff);
               } else {
                 memberStats[pid].consumed += share;
               }
             });
 
-            if (!payerInMeal && memberStats[item.payerId] && Math.abs(diff) < 100) {
+            if (!payerInMeal && memberStats[item.payerId]) {
               memberStats[item.payerId].consumed += diff;
             }
           }
@@ -712,11 +708,13 @@
 
         Object.values(memberStats).forEach(st => {
           st.net = (st.paidOut - st.consumed) + st.settledOut - st.settledIn;
-          if (Math.abs(st.net) < 1) st.net = 0;
+          if (Math.abs(st.net) < DEBT_IGNORE_THRESHOLD) {
+            st.net = 0;
+          }
 
-          if (st.net < -1) {
+          if (st.net <= -DEBT_IGNORE_THRESHOLD) {
             debtors.push({ id: st.id, amount: Math.abs(st.net) });
-          } else if (st.net > 1) {
+          } else if (st.net >= DEBT_IGNORE_THRESHOLD) {
             creditors.push({ id: st.id, amount: st.net });
           }
         });
@@ -729,7 +727,7 @@
         let j = 0;
         while (i < debtors.length && j < creditors.length) {
           const payAmt = Math.min(debtors[i].amount, creditors[j].amount);
-          if (payAmt >= 1) {
+          if (payAmt >= DEBT_IGNORE_THRESHOLD) {
             transferList.push({
               fromId: debtors[i].id,
               toId: creditors[j].id,
@@ -738,8 +736,8 @@
           }
           debtors[i].amount -= payAmt;
           creditors[j].amount -= payAmt;
-          if (debtors[i].amount < 1) i++;
-          if (creditors[j].amount < 1) j++;
+          if (debtors[i].amount < DEBT_IGNORE_THRESHOLD) i++;
+          if (creditors[j].amount < DEBT_IGNORE_THRESHOLD) j++;
         }
 
         const totalUnpaid = transferList.reduce((acc, t) => acc + t.amount, 0);
@@ -980,7 +978,6 @@
           </header>
 
           <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
-            {/* Thông báo lỗi hoặc đẩy dữ liệu cũ lên Google Firebase */}
             {syncStatus === 'error' && syncErrorMsg && (
               <div className="bg-rose-100 border border-rose-400 text-rose-900 px-4 py-3 rounded-xl text-xs font-semibold flex flex-wrap justify-between items-center gap-2">
                 <span>❌ Không kết nối được Google Firebase: {syncErrorMsg}</span>
@@ -1539,7 +1536,6 @@
             {/* TAB 4: THÀNH VIÊN (KHÓA CHỈNH SỬA — CHỈ ADMIN ĐƯỢC SỬA) */}
             {activeTab === 'thanhvien' && (
               <div className="space-y-6">
-                {/* THANH TRẠNG THÁI BẢO VỆ ADMIN */}
                 {!isAdmin ? (
                   <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <div className="flex items-start gap-3">
@@ -1595,7 +1591,6 @@
                   </div>
                 )}
 
-                {/* KHUNG THÊM / SỬA THÀNH VIÊN (CHỈ HIỆN KHI ĐÃ MỞ KHÓA ADMIN) */}
                 {isAdmin && (
                   <div className="bg-white p-5 rounded-2xl shadow-sm border border-emerald-900/10 space-y-4">
                     <div className="flex justify-between items-center">
@@ -1658,7 +1653,6 @@
                       </div>
                     </div>
 
-                    {/* KHUNG UPLOAD ẢNH QR */}
                     <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                       <div className="space-y-1.5">
                         <label className="text-xs font-bold text-slate-700 block">
@@ -1709,7 +1703,6 @@
                   </div>
                 )}
 
-                {/* DANH SÁCH THÀNH VIÊN (MỌI NGƯỜI ĐƯỢC XEM & QUÉT QR, CHỈ ADMIN MỚI CÓ NÚT SỬA/XÓA) */}
                 <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-900/10 overflow-x-auto">
                   <h3 className="text-base font-bold mb-3 text-emerald-950">Danh Sách Thành Viên Trùm Group ({members.length})</h3>
                   <table className="w-full text-left text-sm whitespace-nowrap">
@@ -1826,7 +1819,7 @@
             </div>
           )}
 
-          {/* MODAL XEM ẢNH HÓA ĐƠN TOÀN MÀN HÌNH + ZOOM & KÉO CHUỘT (NHƯ WINDOWS PHOTOS) */}
+          {/* MODAL XEM ẢNH HÓA ĐƠN TOÀN MÀN HÌNH + ZOOM & KÉO CHUỘT */}
           {activeBillModal && (
             <div
               onClick={closeBillModal}
@@ -1922,7 +1915,7 @@
             </div>
           )}
 
-          {/* POPUP HIỂN THỊ DANH SÁCH NGƯỜI THAM GIA (DI CHUỘT HOẶC BẤM ĐỀU HIỆN) */}
+          {/* POPUP HIỂN THỊ DANH SÁCH NGƯỜI THAM GIA */}
           {participantPopup && (
             <div
               onClick={(e) => e.stopPropagation()}
