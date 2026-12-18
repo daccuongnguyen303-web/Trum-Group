@@ -28,9 +28,40 @@
     const IS_CLOUD_ENABLED = FIREBASE_DB_URL.startsWith('https://') && FIREBASE_DB_URL.includes('firebase');
     const CLOUD_ENDPOINT = IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data.json` : '';
     const getCloudFieldEndpoint = (field) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}.json` : '';
+    const getCloudItemEndpoint = (field, key) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}/${encodeURIComponent(key)}.json` : '';
 
     // Ngưỡng bỏ qua nợ lẻ do chênh lệch làm tròn (< 100đ coi như đã hết nợ)
     const DEBT_IGNORE_THRESHOLD = 100;
+
+    // Tạo ID duy nhất có hậu tố ngẫu nhiên để nhiều người bấm cùng 1 mili-giây không bị trùng
+    const makeUniqueId = (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    // Chuẩn hóa dữ liệu từ Firebase (hỗ trợ cả dạng Array cũ và dạng Object theo ID mới)
+    const normalizeCollection = (raw, sortDesc = false) => {
+      if (!raw || typeof raw !== 'object') return [];
+      const entries = Array.isArray(raw)
+        ? raw.map((item, idx) => [String(idx), item])
+        : Object.entries(raw);
+
+      const list = entries
+        .filter(([, item]) => item && typeof item === 'object')
+        .map(([key, item]) => ({ ...item, _fbKey: key }));
+
+      if (sortDesc) {
+        list.sort((a, b) => {
+          const ta = a.createdAt || (a.date ? new Date(a.date).getTime() : 0);
+          const tb = b.createdAt || (b.date ? new Date(b.date).getTime() : 0);
+          if (tb !== ta) return tb - ta;
+          return String(b.id || b._fbKey).localeCompare(String(a.id || a._fbKey));
+        });
+      }
+      return list;
+    };
+
+    const stripMeta = (item) => {
+      const { _fbKey, ...clean } = item;
+      return clean;
+    };
 
     const THREAT_MESSAGES = [
       "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!",
@@ -236,6 +267,7 @@
 
       const qrFileInputRef = useRef(null);
       const billFileInputRef = useRef(null);
+      const refreshTimerRef = useRef(null);
 
       const openBillModal = (billData) => {
         setBillZoom(1);
@@ -382,10 +414,41 @@
         });
       };
 
+      const applyCloudData = (data) => {
+        if (data && typeof data === 'object') {
+          const cMembers = normalizeCollection(data.members, false);
+          const cMeals = normalizeCollection(data.meals, true);
+          const cSettlements = normalizeCollection(data.settlements, true);
+          const cAdminHash = typeof data.adminHash === 'string' ? data.adminHash : '';
+
+          setMembers(cMembers);
+          setMeals(cMeals);
+          setSettlements(cSettlements);
+          setAdminHash(cAdminHash);
+
+          saveStorage('trumgroup_members', cMembers);
+          saveStorage('trumgroup_meals', cMeals);
+          saveStorage('trumgroup_settlements', cSettlements);
+          saveStorage('trumgroup_admin_hash', cAdminHash);
+
+          const sessionToken = sessionStorage.getItem('trumgroup_admin_token');
+          setIsAdmin(Boolean(cAdminHash && sessionToken === cAdminHash));
+          setHasLocalDataToPush(false);
+        } else {
+          const localM = loadStorage('trumgroup_members', []);
+          const localMeals = loadStorage('trumgroup_meals', []);
+          if (localM.length > 0 || localMeals.length > 0) {
+            setHasLocalDataToPush(true);
+          }
+          setAdminHash('');
+          setIsAdmin(false);
+        }
+      };
+
       // Tải dữ liệu chung từ Google Firebase
-      const fetchFromCloud = async () => {
+      const fetchFromCloud = async (silent = false) => {
         if (!IS_CLOUD_ENABLED) return;
-        setSyncStatus('loading');
+        if (!silent) setSyncStatus('loading');
         setSyncErrorMsg('');
         try {
           const res = await fetch(CLOUD_ENDPOINT, { cache: 'no-store' });
@@ -393,34 +456,7 @@
             throw new Error(res.status === 401 ? 'Bị chặn quyền (Kiểm tra lại tab Rules trên Firebase)' : `Lỗi HTTP ${res.status}`);
           }
           const data = await res.json();
-          if (data && typeof data === 'object') {
-            const cMembers = Array.isArray(data.members) ? data.members : [];
-            const cMeals = Array.isArray(data.meals) ? data.meals : [];
-            const cSettlements = Array.isArray(data.settlements) ? data.settlements : [];
-            const cAdminHash = typeof data.adminHash === 'string' ? data.adminHash : '';
-
-            setMembers(cMembers);
-            setMeals(cMeals);
-            setSettlements(cSettlements);
-            setAdminHash(cAdminHash);
-
-            saveStorage('trumgroup_members', cMembers);
-            saveStorage('trumgroup_meals', cMeals);
-            saveStorage('trumgroup_settlements', cSettlements);
-            saveStorage('trumgroup_admin_hash', cAdminHash);
-
-            const sessionToken = sessionStorage.getItem('trumgroup_admin_token');
-            setIsAdmin(Boolean(cAdminHash && sessionToken === cAdminHash));
-            setHasLocalDataToPush(false);
-          } else {
-            const localM = loadStorage('trumgroup_members', []);
-            const localMeals = loadStorage('trumgroup_meals', []);
-            if (localM.length > 0 || localMeals.length > 0) {
-              setHasLocalDataToPush(true);
-            }
-            setAdminHash('');
-            setIsAdmin(false);
-          }
+          applyCloudData(data);
           setSyncStatus('synced');
         } catch (err) {
           setSyncStatus('error');
@@ -428,15 +464,92 @@
         }
       };
 
+      // Lắng nghe cập nhật Realtime từ Firebase (SSE EventSource)
       useEffect(() => {
-        if (IS_CLOUD_ENABLED) {
-          fetchFromCloud();
-        } else {
+        if (!IS_CLOUD_ENABLED) {
           const savedHash = loadStorage('trumgroup_admin_hash', '');
           const sessionToken = sessionStorage.getItem('trumgroup_admin_token');
           setIsAdmin(Boolean(savedHash && sessionToken === savedHash));
+          return;
         }
+
+        fetchFromCloud();
+
+        if (typeof window.EventSource !== 'function') return;
+        const es = new EventSource(CLOUD_ENDPOINT);
+
+        const handleRealtimeEvent = (ev) => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (!payload) return;
+            if (payload.path === '/') {
+              applyCloudData(payload.data);
+              setSyncStatus('synced');
+            } else {
+              // Có người khác vừa thêm/sửa/xóa 1 mục -> tự đồng bộ nhẹ sau 150ms
+              if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+              refreshTimerRef.current = setTimeout(() => {
+                fetchFromCloud(true);
+              }, 150);
+            }
+          } catch {
+            // Bỏ qua sự kiện keep-alive không phải JSON
+          }
+        };
+
+        es.addEventListener('put', handleRealtimeEvent);
+        es.addEventListener('patch', handleRealtimeEvent);
+
+        return () => {
+          if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+          es.close();
+        };
       }, []);
+
+      // Ghi riêng 1 bản ghi theo ID (không ghi đè toàn bộ mảng khi nhiều người bấm cùng lúc)
+      const putItemToCloud = async (field, key, item) => {
+        if (!IS_CLOUD_ENABLED) return true;
+        setSyncStatus('saving');
+        setSyncErrorMsg('');
+        try {
+          const res = await fetch(getCloudItemEndpoint(field, key), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(stripMeta(item))
+          });
+          if (!res.ok) {
+            throw new Error(res.status === 401 ? 'Không có quyền ghi (Kiểm tra tab Rules trên Firebase)' : `Lỗi lưu HTTP ${res.status}`);
+          }
+          setHasLocalDataToPush(false);
+          setSyncStatus('synced');
+          return true;
+        } catch (err) {
+          setSyncStatus('error');
+          setSyncErrorMsg(err.message || 'Lỗi khi lưu lên Firebase');
+          alert('Cảnh báo: Chưa lưu được lên Google Firebase (' + err.message + '). Vui lòng kiểm tra lại link hoặc tab Rules!');
+          return false;
+        }
+      };
+
+      // Xóa riêng 1 bản ghi theo ID
+      const deleteItemFromCloud = async (field, key) => {
+        if (!IS_CLOUD_ENABLED) return true;
+        setSyncStatus('saving');
+        setSyncErrorMsg('');
+        try {
+          const res = await fetch(getCloudItemEndpoint(field, key), { method: 'DELETE' });
+          if (!res.ok) {
+            throw new Error(res.status === 401 ? 'Không có quyền xóa (Kiểm tra tab Rules trên Firebase)' : `Lỗi xóa HTTP ${res.status}`);
+          }
+          setSyncStatus('synced');
+          return true;
+        } catch (err) {
+          setSyncStatus('error');
+          setSyncErrorMsg(err.message || 'Lỗi khi xóa trên Firebase');
+          alert('Cảnh báo: Chưa xóa được trên Google Firebase (' + err.message + ').');
+          return false;
+        }
+      };
 
       const saveFieldToCloud = async (field, value) => {
         if (!IS_CLOUD_ENABLED) return true;
@@ -457,7 +570,7 @@
         } catch (err) {
           setSyncStatus('error');
           setSyncErrorMsg(err.message || 'Lỗi khi lưu lên Firebase');
-          alert('Cảnh báo: Chưa lưu được lên Google Firebase (' + err.message + '). Vui lòng kiểm tra lại link hoặc tab Rules!');
+          alert('Cảnh báo: Chưa lưu được lên Google Firebase (' + err.message + ').');
           return false;
         }
       };
@@ -466,14 +579,22 @@
         if (!IS_CLOUD_ENABLED) return true;
         setSyncStatus('saving');
         setSyncErrorMsg('');
+        const toMap = (arr, prefix) => {
+          const obj = {};
+          arr.forEach(item => {
+            const k = item._fbKey || item.id || makeUniqueId(prefix);
+            obj[k] = stripMeta(item);
+          });
+          return obj;
+        };
         try {
           const res = await fetch(CLOUD_ENDPOINT, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              members,
-              meals,
-              settlements,
+              members: toMap(members, 'm'),
+              meals: toMap(meals, 'meal'),
+              settlements: toMap(settlements, 'set'),
               adminHash: adminHash || '',
               updatedAt: Date.now()
             })
@@ -646,9 +767,7 @@
         resetMemberForm();
       };
 
-      // Tính toán công nợ tối ưu:
-      // 1. Chia làm tròn lên (Math.ceil), chủ chi luôn chịu trọn phần chênh lệch làm tròn để tổng bill khớp 100%.
-      // 2. Bỏ qua hoàn toàn các khoản nợ lẻ < 100đ để không sinh dòng nợ "ma" từ chênh lệch làm tròn.
+      // Tính toán công nợ tối ưu
       const { stats, transfers, summary } = useMemo(() => {
         const memberStats = {};
         members.forEach(m => {
@@ -680,7 +799,7 @@
           const count = validParticipants.length;
           if (count > 0) {
             const share = calcPerPersonShare(bill, count);
-            const diff = bill - share * count; // Phần chênh lệch làm tròn luôn dồn về chủ chi
+            const diff = bill - share * count;
             const payerInMeal = validParticipants.includes(item.payerId);
 
             validParticipants.forEach(pid => {
@@ -775,33 +894,43 @@
         });
       };
 
+      // Ghi riêng từng giao dịch thanh toán theo ID (không ghi đè người khác)
       const handleMarkPaid = async (fromId, toId, amount) => {
         const fromName = stats[fromId]?.name || 'Thành viên';
         const toName = stats[toId]?.name || 'Thành viên';
         if (!confirm(`Xác nhận ${fromName} đã chuyển ${formatVND(amount)} cho ${toName}?`)) return;
-        const nextSettlements = [
-          {
-            id: 'set_' + Date.now(),
-            date: new Date().toISOString().split('T')[0],
-            fromId,
-            toId,
-            amount: Math.round(amount)
-          },
-          ...settlements
-        ];
-        setSettlements(nextSettlements);
-        saveStorage('trumgroup_settlements', nextSettlements);
-        await saveFieldToCloud('settlements', nextSettlements);
+
+        const newId = makeUniqueId('set');
+        const newRecord = {
+          id: newId,
+          _fbKey: newId,
+          createdAt: Date.now(),
+          date: new Date().toISOString().split('T')[0],
+          fromId,
+          toId,
+          amount: Math.round(amount)
+        };
+
+        setSettlements(prev => {
+          const next = [newRecord, ...prev];
+          saveStorage('trumgroup_settlements', next);
+          return next;
+        });
+        await putItemToCloud('settlements', newId, newRecord);
       };
 
-      const handleDeleteSettlement = async (id) => {
+      const handleDeleteSettlement = async (record) => {
         if (!confirm('Xóa lịch sử thanh toán này (nợ sẽ được tính lại)?')) return;
-        const nextSettlements = settlements.filter(x => x.id !== id);
-        setSettlements(nextSettlements);
-        saveStorage('trumgroup_settlements', nextSettlements);
-        await saveFieldToCloud('settlements', nextSettlements);
+        const keyToDelete = record._fbKey || record.id;
+        setSettlements(prev => {
+          const next = prev.filter(x => x.id !== record.id);
+          saveStorage('trumgroup_settlements', next);
+          return next;
+        });
+        await deleteItemFromCloud('settlements', keyToDelete);
       };
 
+      // Ghi riêng từng bữa ăn theo ID (nhiều người thêm bữa ăn cùng lúc đều lưu đủ)
       const handleSaveMeal = async () => {
         const billNum = parseBillInput(mealForm.totalBill);
         if (!mealForm.title.trim()) return alert('Nhập tên quán hoặc nội dung bữa ăn!');
@@ -809,29 +938,57 @@
         if (!mealForm.payerId) return alert('Chọn người ứng tiền (chủ chi)!');
         if (mealForm.participants.length === 0) return alert('Chọn ít nhất 1 người tham gia!');
 
-        let nextMeals;
         const wasEditing = Boolean(editingMealId);
+        let targetKey;
+        let recordToSave;
+
         if (editingMealId) {
-          nextMeals = meals.map(m => m.id === editingMealId ? { ...mealForm, totalBill: billNum, id: editingMealId } : m);
+          const existing = meals.find(m => m.id === editingMealId);
+          targetKey = existing?._fbKey || editingMealId;
+          recordToSave = {
+            ...mealForm,
+            totalBill: billNum,
+            id: editingMealId,
+            _fbKey: targetKey,
+            createdAt: existing?.createdAt || Date.now()
+          };
           setEditingMealId(null);
+          setMeals(prev => {
+            const next = prev.map(m => m.id === editingMealId ? recordToSave : m);
+            saveStorage('trumgroup_meals', next);
+            return next;
+          });
         } else {
-          nextMeals = [{ ...mealForm, totalBill: billNum, id: 'meal_' + Date.now() }, ...meals];
+          const newId = makeUniqueId('meal');
+          targetKey = newId;
+          recordToSave = {
+            ...mealForm,
+            totalBill: billNum,
+            id: newId,
+            _fbKey: newId,
+            createdAt: Date.now()
+          };
+          setMeals(prev => {
+            const next = [recordToSave, ...prev];
+            saveStorage('trumgroup_meals', next);
+            return next;
+          });
         }
 
-        setMeals(nextMeals);
-        saveStorage('trumgroup_meals', nextMeals);
-        const ok = await saveFieldToCloud('meals', nextMeals);
+        const ok = await putItemToCloud('meals', targetKey, recordToSave);
         if (ok) alert(wasEditing ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!');
-
         resetMealForm();
       };
 
-      const handleDeleteMeal = async (id) => {
+      const handleDeleteMeal = async (meal) => {
         if (!confirm('Xóa bữa ăn này?')) return;
-        const nextMeals = meals.filter(item => item.id !== id);
-        setMeals(nextMeals);
-        saveStorage('trumgroup_meals', nextMeals);
-        await saveFieldToCloud('meals', nextMeals);
+        const keyToDelete = meal._fbKey || meal.id;
+        setMeals(prev => {
+          const next = prev.filter(item => item.id !== meal.id);
+          saveStorage('trumgroup_meals', next);
+          return next;
+        });
+        await deleteItemFromCloud('meals', keyToDelete);
       };
 
       const handleQRUpload = async (e) => {
@@ -862,35 +1019,49 @@
         const cleanAcc = memberForm.accountNo.trim();
         const cleanAccName = (memberForm.accountName.trim() || memberForm.name.trim()).toUpperCase();
 
-        let nextMembers;
         const wasEditing = Boolean(editingMemberId);
+        let targetKey;
+        let recordToSave;
+
         if (editingMemberId) {
-          nextMembers = members.map(m => m.id === editingMemberId ? {
-            ...m,
+          const existing = members.find(m => m.id === editingMemberId);
+          targetKey = existing?._fbKey || editingMemberId;
+          recordToSave = {
+            ...existing,
+            id: editingMemberId,
+            _fbKey: targetKey,
             name: memberForm.name.trim(),
             bankId: cleanBank,
             accountNo: cleanAcc,
             accountName: cleanAccName,
             qrImage: memberForm.qrImage || ''
-          } : m);
+          };
           setEditingMemberId(null);
+          setMembers(prev => {
+            const next = prev.map(m => m.id === editingMemberId ? recordToSave : m);
+            saveStorage('trumgroup_members', next);
+            return next;
+          });
         } else {
-          nextMembers = [
-            ...members,
-            {
-              id: 'm_' + Date.now(),
-              name: memberForm.name.trim(),
-              bankId: cleanBank,
-              accountNo: cleanAcc,
-              accountName: cleanAccName,
-              qrImage: memberForm.qrImage || ''
-            }
-          ];
+          const newId = makeUniqueId('m');
+          targetKey = newId;
+          recordToSave = {
+            id: newId,
+            _fbKey: newId,
+            name: memberForm.name.trim(),
+            bankId: cleanBank,
+            accountNo: cleanAcc,
+            accountName: cleanAccName,
+            qrImage: memberForm.qrImage || ''
+          };
+          setMembers(prev => {
+            const next = [...prev, recordToSave];
+            saveStorage('trumgroup_members', next);
+            return next;
+          });
         }
 
-        setMembers(nextMembers);
-        saveStorage('trumgroup_members', nextMembers);
-        const ok = await saveFieldToCloud('members', nextMembers);
+        const ok = await putItemToCloud('members', targetKey, recordToSave);
         if (ok) alert(wasEditing ? 'Đã cập nhật thông tin thành viên!' : 'Đã thêm thành viên mới!');
         resetMemberForm();
       };
@@ -898,10 +1069,13 @@
       const handleDeleteMember = async (m) => {
         if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền xóa.');
         if (!confirm(`Xóa thành viên ${m.name}?`)) return;
-        const nextMembers = members.filter(item => item.id !== m.id);
-        setMembers(nextMembers);
-        saveStorage('trumgroup_members', nextMembers);
-        await saveFieldToCloud('members', nextMembers);
+        const keyToDelete = m._fbKey || m.id;
+        setMembers(prev => {
+          const next = prev.filter(item => item.id !== m.id);
+          saveStorage('trumgroup_members', next);
+          return next;
+        });
+        await deleteItemFromCloud('members', keyToDelete);
       };
 
       const parsedMealBill = parseBillInput(mealForm.totalBill);
@@ -923,7 +1097,7 @@
                 <div className="flex items-center gap-1.5">
                   {syncStatus === 'synced' && (
                     <span className="px-2.5 py-1 rounded-full bg-emerald-800/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-200">
-                      ☁️ Đã đồng bộ Google
+                      ⚡ Realtime Google
                     </span>
                   )}
                   {(syncStatus === 'loading' || syncStatus === 'saving') && (
@@ -943,7 +1117,7 @@
                   )}
                   {IS_CLOUD_ENABLED && (
                     <button
-                      onClick={fetchFromCloud}
+                      onClick={() => fetchFromCloud(false)}
                       className="px-2.5 py-1 rounded-full bg-emerald-900 hover:bg-emerald-800 border border-emerald-700 text-[11px] font-bold text-white transition-all"
                       title="Tải lại dữ liệu mới nhất từ Google Firebase"
                     >
@@ -981,7 +1155,7 @@
             {syncStatus === 'error' && syncErrorMsg && (
               <div className="bg-rose-100 border border-rose-400 text-rose-900 px-4 py-3 rounded-xl text-xs font-semibold flex flex-wrap justify-between items-center gap-2">
                 <span>❌ Không kết nối được Google Firebase: {syncErrorMsg}</span>
-                <button onClick={fetchFromCloud} className="px-3 py-1 bg-rose-700 text-white rounded-lg font-bold">Thử lại</button>
+                <button onClick={() => fetchFromCloud(false)} className="px-3 py-1 bg-rose-700 text-white rounded-lg font-bold">Thử lại</button>
               </div>
             )}
 
@@ -1417,7 +1591,7 @@
                                 Sửa
                               </button>
                               <button
-                                onClick={() => handleDeleteMeal(n.id)}
+                                onClick={() => handleDeleteMeal(n)}
                                 className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
                               >
                                 Xóa
@@ -1519,7 +1693,7 @@
                           <td className="py-3 px-3 font-black text-emerald-700">{formatVND(s.amount)}</td>
                           <td className="py-3 px-3 text-center">
                             <button
-                              onClick={() => handleDeleteSettlement(s.id)}
+                              onClick={() => handleDeleteSettlement(s)}
                               className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
                             >
                               Xóa
