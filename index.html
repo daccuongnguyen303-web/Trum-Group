@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Trùm Group - Quỹ Ăn Trưa & Liên Hoan</title>
+  <title>Trùm Group - Chat & Quỹ Ăn Trưa</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -14,6 +14,7 @@
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     body { font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+    .chat-bg { background-color: #efeae2; background-image: radial-gradient(#d8d2c7 1px, transparent 1px); background-size: 18px 18px; }
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">
@@ -24,11 +25,20 @@
 
     // ==================== CẤU HÌNH FIREBASE & HẰNG SỐ ====================
     const FIREBASE_DB_URL = "https://trum-group-default-rtdb.asia-southeast1.firebasedatabase.app";
+    // Có thể đổi link Firebase thứ 2 riêng cho Chat ở dòng dưới nếu muốn tách băng thông
+    const FIREBASE_CHAT_URL = FIREBASE_DB_URL;
+
     const BASE_URL = FIREBASE_DB_URL.replace(/\/+$/, '');
+    const CHAT_BASE = FIREBASE_CHAT_URL.replace(/\/+$/, '');
     const IS_CLOUD = FIREBASE_DB_URL.startsWith('https://') && FIREBASE_DB_URL.includes('firebase');
     const ROOT_EP = IS_CLOUD ? `${BASE_URL}/trumgroup_data.json` : '';
     const fieldEP = (f) => IS_CLOUD ? `${BASE_URL}/trumgroup_data/${f}.json` : '';
     const itemEP = (f, k) => IS_CLOUD ? `${BASE_URL}/trumgroup_data/${f}/${encodeURIComponent(k)}.json` : '';
+
+    const CHAT_MSGS_EP = IS_CLOUD ? `${CHAT_BASE}/trumgroup_chat/messages.json` : '';
+    const CHAT_LAST30_EP = IS_CLOUD ? `${CHAT_BASE}/trumgroup_chat/messages.json?orderBy=%22%24key%22&limitToLast=30` : '';
+    const chatMsgEP = (k) => IS_CLOUD ? `${CHAT_BASE}/trumgroup_chat/messages/${encodeURIComponent(k)}.json` : '';
+    const JITSI_ROOM = "TrumGroup-NoiBo-Call-2026";
 
     const DEBT_MIN = 100;
     const THREATS = [
@@ -50,6 +60,12 @@
     const fmtAcc = (v) => String(v || '').replace(/\s+/g, '').replace(/(\d{4})(?=\d)/g, '$1.');
     const calcShare = (bill, cnt) => (Number(bill) > 0 && Number(cnt) > 0) ? Math.ceil(Number(bill) / Number(cnt)) : 0;
     const stripMeta = ({ _fbKey, ...rest }) => rest;
+
+    const stripVN = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().trim();
+    const isExemptCredit = (name) => {
+      const n = stripVN(name);
+      return ['yen', 'linh', 'phuong anh', 'van nga'].some(k => n.includes(k));
+    };
 
     const loadLS = (k, fb) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch { return fb; } };
     const saveLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
@@ -153,10 +169,24 @@
       r.readAsDataURL(file);
     });
 
+    const fmtTime = (ts) => {
+      const d = new Date(ts || Date.now());
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const fmtDayLabel = (ts) => {
+      const d = new Date(ts || Date.now());
+      const now = new Date();
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      if (sameDay(d, now)) return 'Hôm nay';
+      const yest = new Date(now); yest.setDate(now.getDate() - 1);
+      if (sameDay(d, yest)) return 'Hôm qua';
+      return d.toLocaleDateString('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+    };
+
     // ==================== COMPONENT CHÍNH ====================
     function App() {
       const today = new Date().toISOString().split('T')[0];
-      const [tab, setTab] = useState('thongbao');
+      const [tab, setTab] = useState('chat'); // Tab Chat mặc định
       const [members, setMembers] = useState(() => loadLS('trumgroup_members', []));
       const [meals, setMeals] = useState(() => loadLS('trumgroup_meals', []));
       const [settlements, setSettlements] = useState(() => loadLS('trumgroup_settlements', []));
@@ -165,6 +195,17 @@
 
       const [sync, setSync] = useState({ st: IS_CLOUD ? 'loading' : 'local', err: '', pushOld: false });
       const [threat] = useState(() => THREATS[Math.floor(Math.random() * THREATS.length)]);
+
+      // Chat state
+      const [chatUser, setChatUser] = useState(() => loadLS('trumgroup_chat_auth', null));
+      const [loginForm, setLoginForm] = useState({ username: '', password: '', err: '' });
+      const [chatMsgs, setChatMsgs] = useState(() => loadLS('trumgroup_chat_msgs', []));
+      const [chatText, setChatText] = useState('');
+      const [replyTo, setReplyTo] = useState(null);
+      const [showAttach, setShowAttach] = useState(false);
+      const [pollModal, setPollModal] = useState({ open: false, q: '', opts: ['', ''] });
+      const [eventModal, setEventModal] = useState({ open: false, title: '', time: '', place: '' });
+      const [callModal, setCallModal] = useState(null); // 'audio' | 'video' | null
 
       const [qrModal, setQrModal] = useState(null);
       const [adminModal, setAdminModal] = useState({ mode: null, cur: '', next: '', conf: '', err: '' });
@@ -181,11 +222,14 @@
       const [editMealId, setEditMealId] = useState(null);
       const [mealForm, setMealForm] = useState({ date: today, type: 'Ăn trưa', title: '', payerId: '', totalBill: '', participants: [], billImage: '' });
       const [editMemId, setEditMemId] = useState(null);
-      const [memForm, setMemForm] = useState({ name: '', bankId: '', accountNo: '', accountName: '', qrImage: '' });
+      const [memForm, setMemForm] = useState({ name: '', bankId: '', accountNo: '', accountName: '', qrImage: '', username: '', chatPass: '' });
 
       const qrInputRef = useRef(null);
       const billInputRef = useRef(null);
+      const camInputRef = useRef(null);
+      const chatEndRef = useRef(null);
       const timerRef = useRef(null);
+      const chatTimerRef = useRef(null);
 
       // Đóng popup khi cuộn hoặc click ngoài
       useEffect(() => {
@@ -195,6 +239,18 @@
         window.addEventListener('scroll', close, true);
         return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
       }, [partPop, billPop, scorePop]);
+
+      // Kiểm tra phiên đăng nhập Chat còn khớp thành viên không
+      const currentChatMember = useMemo(() => {
+        if (!chatUser) return null;
+        return members.find(m => m.id === chatUser.memberId && m.chatPassHash === chatUser.token) || null;
+      }, [chatUser, members]);
+
+      useEffect(() => {
+        if (tab === 'chat' && currentChatMember) {
+          setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+        }
+      }, [chatMsgs.length, tab, currentChatMember]);
 
       const applyCloud = (data) => {
         if (data && typeof data === 'object') {
@@ -227,6 +283,18 @@
         }
       };
 
+      const fetchChatLast30 = async () => {
+        if (!IS_CLOUD) return;
+        try {
+          const res = await fetch(CHAT_LAST30_EP, { cache: 'no-store' });
+          if (!res.ok) return;
+          const raw = await res.json();
+          const list = normList(raw, false).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).slice(-30);
+          setChatMsgs(list);
+          saveLS('trumgroup_chat_msgs', list);
+        } catch {}
+      };
+
       useEffect(() => {
         if (!IS_CLOUD) {
           const h = loadLS('trumgroup_admin_hash', '');
@@ -234,22 +302,35 @@
           return;
         }
         fetchCloud();
+        fetchChatLast30();
         if (typeof window.EventSource !== 'function') return;
-        const es = new EventSource(ROOT_EP);
-        const onEv = (ev) => {
+
+        const esMain = new EventSource(ROOT_EP);
+        const onMain = (ev) => {
           try {
             const p = JSON.parse(ev.data);
             if (!p) return;
             if (p.path === '/') { applyCloud(p.data); setSync(s => ({ ...s, st: 'synced' })); }
-            else {
-              clearTimeout(timerRef.current);
-              timerRef.current = setTimeout(() => fetchCloud(true), 150);
-            }
+            else { clearTimeout(timerRef.current); timerRef.current = setTimeout(() => fetchCloud(true), 150); }
           } catch {}
         };
-        es.addEventListener('put', onEv);
-        es.addEventListener('patch', onEv);
-        return () => { clearTimeout(timerRef.current); es.close(); };
+        esMain.addEventListener('put', onMain);
+        esMain.addEventListener('patch', onMain);
+
+        const esChat = new EventSource(CHAT_LAST30_EP);
+        const onChat = () => {
+          clearTimeout(chatTimerRef.current);
+          chatTimerRef.current = setTimeout(() => fetchChatLast30(), 150);
+        };
+        esChat.addEventListener('put', onChat);
+        esChat.addEventListener('patch', onChat);
+
+        return () => {
+          clearTimeout(timerRef.current);
+          clearTimeout(chatTimerRef.current);
+          esMain.close();
+          esChat.close();
+        };
       }, []);
 
       const cloudReq = async (url, method, body) => {
@@ -272,13 +353,137 @@
         }
       };
 
-      const pushOldToCloud = async () => {
-        const toMap = (arr, p) => Object.fromEntries(arr.map(it => [it._fbKey || it.id || uid(p), stripMeta(it)]));
-        const ok = await cloudReq(ROOT_EP, 'PUT', {
-          members: toMap(members, 'm'), meals: toMap(meals, 'meal'),
-          settlements: toMap(settlements, 'set'), adminHash: adminHash || '', updatedAt: Date.now()
-        });
-        if (ok) alert('Đã đẩy toàn bộ dữ liệu cũ lên Google Firebase!');
+      // Tự động dọn rác Chat (chạy tối đa 1 lần/ngày): xóa ảnh quá 30 ngày hoặc khi tổng tin > 1000 (giữ lại chữ)
+      const runChatGC = async () => {
+        if (!IS_CLOUD) return;
+        const lastGC = Number(localStorage.getItem('trumgroup_last_gc') || 0);
+        if (Date.now() - lastGC < 86400000) return;
+        localStorage.setItem('trumgroup_last_gc', String(Date.now()));
+        try {
+          const res = await fetch(CHAT_MSGS_EP, { cache: 'no-store' });
+          if (!res.ok) return;
+          const raw = await res.json();
+          if (!raw || typeof raw !== 'object') return;
+          const all = Object.entries(raw)
+            .filter(([, v]) => v && typeof v === 'object')
+            .sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+          const cutoff = Date.now() - 30 * 86400000;
+          const overflowCount = Math.max(0, all.length - 1000);
+          for (let i = 0; i < all.length; i++) {
+            const [k, msg] = all[i];
+            if (msg.image && (i < overflowCount || (msg.createdAt || 0) < cutoff)) {
+              await fetch(chatMsgEP(k), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: '', imageExpired: true })
+              });
+            }
+          }
+        } catch {}
+      };
+
+      // ==================== XỬ LÝ CHAT ====================
+      const handleChatLogin = async (e) => {
+        e.preventDefault();
+        const uname = loginForm.username.trim().toLowerCase();
+        if (!uname || !loginForm.password) return setLoginForm(p => ({ ...p, err: 'Nhập đủ tên đăng nhập và mật khẩu.' }));
+        const mem = members.find(m => String(m.username || '').trim().toLowerCase() === uname);
+        if (!mem || !mem.chatPassHash) return setLoginForm(p => ({ ...p, err: 'Tài khoản chưa tồn tại hoặc chưa được Admin cấp mật khẩu ở Tab 4.' }));
+        const h = await hashSecret(loginForm.password);
+        if (h !== mem.chatPassHash) return setLoginForm(p => ({ ...p, err: 'Mật khẩu không chính xác!' }));
+        const auth = { memberId: mem.id, username: mem.username, token: h };
+        saveLS('trumgroup_chat_auth', auth);
+        setChatUser(auth);
+        setLoginForm({ username: '', password: '', err: '' });
+      };
+
+      const sendChatMsg = async (payload) => {
+        if (!currentChatMember) return;
+        const id = uid('msg');
+        const rec = {
+          id,
+          _fbKey: id,
+          createdAt: Date.now(),
+          senderId: currentChatMember.id,
+          senderName: currentChatMember.name,
+          text: payload.text || '',
+          image: payload.image || '',
+          location: payload.location || null,
+          poll: payload.poll || null,
+          event: payload.event || null,
+          replyTo: replyTo ? { id: replyTo.id, senderName: replyTo.senderName, text: replyTo.text || (replyTo.image ? '📷 Ảnh' : replyTo.poll ? '📊 Bình chọn' : replyTo.event ? '📅 Sự kiện' : '📍 Vị trí') } : null,
+          reactions: {}
+        };
+        setChatMsgs(p => { const n = [...p, rec].slice(-30); saveLS('trumgroup_chat_msgs', n); return n; });
+        setChatText('');
+        setReplyTo(null);
+        setShowAttach(false);
+        await cloudReq(chatMsgEP(id), 'PUT', stripMeta(rec));
+        runChatGC();
+      };
+
+      const handleCameraCapture = async (e) => {
+        const f = e.target.files?.[0];
+        if (!f || !f.type.startsWith('image/')) return;
+        try {
+          const img = await compressImg(f, 700, 0.65);
+          await sendChatMsg({ text: chatText.trim(), image: img });
+        } catch (err) {
+          alert('Không chụp/gửi được ảnh: ' + err.message);
+        } finally {
+          if (camInputRef.current) camInputRef.current.value = '';
+        }
+      };
+
+      const handleShareLocation = () => {
+        if (!navigator.geolocation) return alert('Trình duyệt không hỗ trợ định vị GPS.');
+        setShowAttach(false);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => sendChatMsg({ location: { lat: pos.coords.latitude, lng: pos.coords.longitude } }),
+          () => alert('Không lấy được vị trí. Hãy cấp quyền Location cho trình duyệt!')
+        );
+      };
+
+      const handleCreatePoll = async (e) => {
+        e.preventDefault();
+        const opts = pollModal.opts.map(o => o.trim()).filter(Boolean);
+        if (!pollModal.q.trim() || opts.length < 2) return alert('Nhập câu hỏi và ít nhất 2 lựa chọn!');
+        await sendChatMsg({ poll: { question: pollModal.q.trim(), options: opts, votes: {} } });
+        setPollModal({ open: false, q: '', opts: ['', ''] });
+      };
+
+      const handleVotePoll = async (msg, optIdx) => {
+        if (!currentChatMember || !msg.poll) return;
+        const votes = { ...(msg.poll.votes || {}), [currentChatMember.id]: optIdx };
+        const updated = { ...msg, poll: { ...msg.poll, votes } };
+        setChatMsgs(p => p.map(x => x.id === msg.id ? updated : x));
+        await cloudReq(chatMsgEP(msg._fbKey || msg.id), 'PATCH', { poll: updated.poll });
+      };
+
+      const handleCreateEvent = async (e) => {
+        e.preventDefault();
+        if (!eventModal.title.trim()) return alert('Nhập tên sự kiện!');
+        await sendChatMsg({ event: { title: eventModal.title.trim(), time: eventModal.time.trim(), place: eventModal.place.trim(), going: { [currentChatMember.id]: currentChatMember.name } } });
+        setEventModal({ open: false, title: '', time: '', place: '' });
+      };
+
+      const handleToggleEvent = async (msg) => {
+        if (!currentChatMember || !msg.event) return;
+        const going = { ...(msg.event.going || {}) };
+        if (going[currentChatMember.id]) delete going[currentChatMember.id];
+        else going[currentChatMember.id] = currentChatMember.name;
+        const updated = { ...msg, event: { ...msg.event, going } };
+        setChatMsgs(p => p.map(x => x.id === msg.id ? updated : x));
+        await cloudReq(chatMsgEP(msg._fbKey || msg.id), 'PATCH', { event: updated.event });
+      };
+
+      const handleReactMsg = async (msg, emoji) => {
+        if (!currentChatMember) return;
+        const reactions = { ...(msg.reactions || {}) };
+        if (reactions[currentChatMember.id] === emoji) delete reactions[currentChatMember.id];
+        else reactions[currentChatMember.id] = emoji;
+        setChatMsgs(p => p.map(x => x.id === msg.id ? { ...x, reactions } : x));
+        await cloudReq(chatMsgEP(msg._fbKey || msg.id), 'PATCH', { reactions });
       };
 
       // ==================== TÍNH TOÁN CÔNG NỢ & ĐIỂM TÍN NHIỆM FICO ====================
@@ -286,8 +491,7 @@
         const st = {};
         members.forEach(m => {
           st[m.id] = {
-            ...m,
-            paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0,
+            ...m, paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0,
             attended: 0, paidNormal: false, paidBig: false, recentAttended: false, recentPaid: false
           };
         });
@@ -339,39 +543,22 @@
           if (x.net <= -DEBT_MIN) debtors.push({ id: x.id, amt: Math.abs(x.net) });
           else if (x.net >= DEBT_MIN) creditors.push({ id: x.id, amt: x.net });
 
-          const isRanked = x.attended > 0 || x.paidOut > 0;
-          if (!isRanked) {
-            x.credit = { ranked: false, score: 0, tier: null, bd: null };
+          if (isExemptCredit(x.name)) {
+            x.credit = { ranked: false, exempt: true, score: 0, tier: null, bd: null };
+          } else if (x.attended === 0 && x.paidOut === 0) {
+            x.credit = { ranked: false, exempt: false, score: 0, tier: null, bd: null };
           } else {
             let s1 = 192.5;
-            if (x.net < 0) {
-              const debtRatio = Math.min(1, Math.abs(x.net) / Math.max(1, x.consumed));
-              s1 = 192.5 * (1 - debtRatio);
-            }
+            if (x.net < 0) s1 = 192.5 * (1 - Math.min(1, Math.abs(x.net) / Math.max(1, x.consumed)));
             const payRatio = x.consumed > 0 ? (x.paidOut / x.consumed) : (x.paidOut > 0 ? 2 : 0);
-            let s2 = 0;
-            if (payRatio >= 2) s2 = 165;
-            else if (payRatio > 1) s2 = 99 + 66 * (payRatio - 1);
-            else if (payRatio > 0) s2 = 99 * payRatio;
+            const s2 = payRatio >= 2 ? 165 : (payRatio > 1 ? 99 + 66 * (payRatio - 1) : (payRatio > 0 ? 99 * payRatio : 0));
             const s3 = totalMeals > 0 ? (Math.min(1, x.attended / totalMeals) * 82.5) : 0;
             const s4 = (x.paidNormal ? 27.5 : 0) + (x.paidBig ? 27.5 : 0);
             const s5 = (x.recentAttended ? 25 : 0) + (x.recentPaid ? 30 : 0);
-
             const score = Math.min(850, Math.max(300, Math.round(300 + s1 + s2 + s3 + s4 + s5)));
             x.credit = {
-              ranked: true,
-              score,
-              tier: getCreditTier(score),
-              bd: {
-                s1: Math.round(s1 * 10) / 10,
-                s2: Math.round(s2 * 10) / 10,
-                s3: Math.round(s3 * 10) / 10,
-                s4: Math.round(s4 * 10) / 10,
-                s5: Math.round(s5 * 10) / 10,
-                payRatio: Math.round(payRatio * 100) / 100,
-                attended: x.attended,
-                totalMeals
-              }
+              ranked: true, exempt: false, score, tier: getCreditTier(score),
+              bd: { s1: Math.round(s1 * 10) / 10, s2: Math.round(s2 * 10) / 10, s3: Math.round(s3 * 10) / 10, s4: Math.round(s4 * 10) / 10, s5: Math.round(s5 * 10) / 10, payRatio: Math.round(payRatio * 100) / 100, attended: x.attended, totalMeals }
             };
           }
         });
@@ -391,7 +578,8 @@
         const rk = [...members].sort((a, b) => {
           const ca = st[a.id]?.credit, cb = st[b.id]?.credit;
           if (cb.ranked !== ca.ranked) return cb.ranked ? 1 : -1;
-          if (cb.score !== ca.score) return cb.score - ca.score;
+          if (cb.ranked && cb.score !== ca.score) return cb.score - ca.score;
+          if (cb.exempt !== ca.exempt) return cb.exempt ? 1 : -1;
           if ((st[b.id]?.paidOut || 0) !== (st[a.id]?.paidOut || 0)) return (st[b.id]?.paidOut || 0) - (st[a.id]?.paidOut || 0);
           return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
         });
@@ -402,7 +590,7 @@
         };
       }, [members, meals, settlements]);
 
-      // ==================== XỬ LÝ TƯƠNG TÁC ====================
+      // ==================== XỬ LÝ TÀI CHÍNH & THÀNH VIÊN ====================
       const openQR = (rec, amount, label, addInfo = 'TrumGroup') => {
         const hasBank = Boolean(rec?.bankId && rec?.accountNo);
         const hasImg = Boolean(rec?.qrImage);
@@ -456,9 +644,7 @@
         try {
           const qrImage = await compressImg(f, 500, 0.8);
           setMemForm(p => ({ ...p, qrImage }));
-        } catch (err) {
-          alert(err.message);
-        }
+        } catch (err) { alert(err.message); }
       };
 
       const resetMeal = () => {
@@ -481,11 +667,7 @@
         const key = old?._fbKey || id;
         const rec = { ...mealForm, totalBill: b, id, _fbKey: key, createdAt: old?.createdAt || Date.now() };
 
-        setMeals(p => {
-          const n = isEdit ? p.map(m => m.id === id ? rec : m) : [rec, ...p];
-          saveLS('trumgroup_meals', n);
-          return n;
-        });
+        setMeals(p => { const n = isEdit ? p.map(m => m.id === id ? rec : m) : [rec, ...p]; saveLS('trumgroup_meals', n); return n; });
         const ok = await cloudReq(itemEP('meals', key), 'PUT', stripMeta(rec));
         if (ok) alert(isEdit ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!');
         resetMeal();
@@ -499,7 +681,7 @@
 
       const resetMem = () => {
         setEditMemId(null);
-        setMemForm({ name: '', bankId: '', accountNo: '', accountName: '', qrImage: '' });
+        setMemForm({ name: '', bankId: '', accountNo: '', accountName: '', qrImage: '', username: '', chatPass: '' });
         if (qrInputRef.current) qrInputRef.current.value = '';
       };
 
@@ -510,18 +692,21 @@
         const old = isEdit ? members.find(m => m.id === editMemId) : null;
         const id = isEdit ? editMemId : uid('m');
         const key = old?._fbKey || id;
+        let chatPassHash = old?.chatPassHash || '';
+        if (memForm.chatPass.trim()) {
+          if (memForm.chatPass.trim().length < 3) return alert('Mật khẩu chat tối thiểu 3 ký tự!');
+          chatPassHash = await hashSecret(memForm.chatPass.trim());
+        }
         const rec = {
           ...(old || {}), id, _fbKey: key, name: memForm.name.trim(),
           bankId: memForm.bankId.trim().toUpperCase(),
           accountNo: memForm.accountNo.trim(),
           accountName: (memForm.accountName.trim() || memForm.name.trim()).toUpperCase(),
-          qrImage: memForm.qrImage || ''
+          qrImage: memForm.qrImage || '',
+          username: memForm.username.trim().toLowerCase(),
+          chatPassHash
         };
-        setMembers(p => {
-          const n = isEdit ? p.map(m => m.id === id ? rec : m) : [...p, rec];
-          saveLS('trumgroup_members', n);
-          return n;
-        });
+        setMembers(p => { const n = isEdit ? p.map(m => m.id === id ? rec : m) : [...p, rec]; saveLS('trumgroup_members', n); return n; });
         const ok = await cloudReq(itemEP('members', key), 'PUT', stripMeta(rec));
         if (ok) alert(isEdit ? 'Đã cập nhật thành viên!' : 'Đã thêm thành viên mới!');
         resetMem();
@@ -537,7 +722,6 @@
         e.preventDefault();
         const { mode, cur, next, conf } = adminModal;
         const setErr = (err) => setAdminModal(p => ({ ...p, err }));
-
         if (mode === 'unlock') {
           if (!cur) return setErr('Vui lòng nhập mật khẩu Admin.');
           const h = await hashSecret(cur);
@@ -549,7 +733,6 @@
         if (mode === 'change' && (await hashSecret(cur)) !== adminHash) return setErr('Mật khẩu hiện tại không đúng!');
         if (next.length < 4) return setErr('Mật khẩu phải có ít nhất 4 ký tự.');
         if (next !== conf) return setErr('Nhập lại mật khẩu không khớp.');
-
         const h = await hashSecret(next);
         if (!(await cloudReq(fieldEP('adminHash'), 'PUT', h))) return;
         setAdminHash(h); saveLS('trumgroup_admin_hash', h);
@@ -559,7 +742,6 @@
         alert(mode === 'setup' ? 'Đã tạo mật khẩu Admin thành công!' : 'Đã đổi mật khẩu Admin thành công!');
       };
 
-      // Popup & Zoom ảnh hóa đơn
       const popPos = (e, wHalf = 140, topLim = 180) => {
         const r = e.currentTarget.getBoundingClientRect();
         const vw = window.innerWidth || 1024;
@@ -588,16 +770,15 @@
                 <div className="w-11 h-11 rounded-2xl bg-white text-emerald-950 flex items-center justify-center font-extrabold text-lg shadow-lg border-2 border-emerald-800">TG</div>
                 <div>
                   <h1 className="text-lg md:text-xl font-extrabold tracking-tight uppercase">Trùm Group</h1>
-                  <p className="text-xs text-emerald-300">Quỹ Thanh Toán Tiền Ăn Trưa & Liên Hoan</p>
+                  <p className="text-xs text-emerald-300">Chat Nội Bộ & Quỹ Ăn Trưa / Liên Hoan</p>
                 </div>
               </div>
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-1.5">
-                  {sync.st === 'synced' && <span className="px-2.5 py-1 rounded-full bg-emerald-800/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-200">⚡ Realtime Google</span>}
+                  {sync.st === 'synced' && <span className="px-2.5 py-1 rounded-full bg-emerald-800/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-200">⚡ Realtime</span>}
                   {(sync.st === 'loading' || sync.st === 'saving') && <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-[11px] font-bold text-amber-200 animate-pulse">⏳ {sync.st === 'loading' ? 'Đang tải...' : 'Đang lưu...'}</span>}
-                  {sync.st === 'local' && <span className="px-2.5 py-1 rounded-full bg-slate-700 text-[11px] font-bold text-slate-300">⚠️ Chưa gắn Firebase</span>}
-                  {sync.st === 'error' && <span className="px-2.5 py-1 rounded-full bg-rose-600/90 text-[11px] font-bold" title={sync.err}>❌ Lỗi đồng bộ</span>}
-                  {IS_CLOUD && <button onClick={() => fetchCloud(false)} className="px-2.5 py-1 rounded-full bg-emerald-900 hover:bg-emerald-800 border border-emerald-700 text-[11px] font-bold">🔄 Làm mới</button>}
+                  {sync.st === 'error' && <span className="px-2.5 py-1 rounded-full bg-rose-600/90 text-[11px] font-bold" title={sync.err}>❌ Lỗi</span>}
+                  {IS_CLOUD && <button onClick={() => { fetchCloud(false); fetchChatLast30(); }} className="px-2.5 py-1 rounded-full bg-emerald-900 hover:bg-emerald-800 border border-emerald-700 text-[11px] font-bold">🔄 Làm mới</button>}
                 </div>
                 <div className="text-right hidden sm:block border-l border-emerald-800 pl-3">
                   <span className="text-[11px] text-emerald-300 uppercase font-semibold block">Tổng nợ chưa trả</span>
@@ -607,6 +788,7 @@
             </div>
             <div className="max-w-7xl mx-auto px-4 flex overflow-x-auto gap-1.5 pb-2.5">
               {[
+                { id: 'chat', lb: '💬 0. Chat' },
                 { id: 'thongbao', lb: '📢 1. Thông báo' },
                 { id: 'chiatien', lb: '🍜 2. Chia tiền ăn' },
                 { id: 'congno', lb: '📊 3. Công nợ' },
@@ -624,6 +806,20 @@
             {/* PANO HƯỚNG DẪN BÊN TRÁI (TỰ ĐỔI THEO TAB) */}
             <aside className="w-full lg:w-64 xl:w-72 shrink-0 lg:sticky lg:top-28">
               <div className="bg-white rounded-2xl p-4 shadow-sm border border-emerald-900/15 space-y-3">
+                {tab === 'chat' && (
+                  <>
+                    <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+                      <span className="w-7 h-7 rounded-lg bg-emerald-100 flex items-center justify-center text-sm">💬</span>
+                      <h2 className="text-sm font-extrabold text-emerald-950 uppercase">Hướng Dẫn Chat</h2>
+                    </div>
+                    <ul className="space-y-2.5 text-xs text-slate-600 leading-relaxed">
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">1.</span><span>Đăng nhập 1 lần đầu bằng tài khoản Admin cấp ở <strong>Tab 4</strong>, lần sau tự nhớ.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">2.</span><span>Bấm <strong>➕</strong> để chụp <strong>Camera</strong>, gửi <strong>Vị trí</strong>, tạo <strong>Poll</strong> hoặc <strong>Event</strong>.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">3.</span><span>Bấm <strong>📞 / 📹</strong> góc trên khung chat để gọi nhóm qua <strong>Jitsi Meet</strong>.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-amber-600">🧹</span><span>Chỉ tải 30 tin gần nhất; ảnh quá 30 ngày (hoặc &gt;1.000 tin) tự xóa để tiết kiệm data.</span></li>
+                    </ul>
+                  </>
+                )}
                 {tab === 'thongbao' && (
                   <>
                     <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
@@ -647,7 +843,6 @@
                       <li className="flex gap-2"><span className="font-bold text-emerald-800">1.</span><span><strong>Up ảnh hóa đơn</strong> (tùy chọn) để AI tự điền <strong>Tổng tiền Bill</strong>.</span></li>
                       <li className="flex gap-2"><span className="font-bold text-emerald-800">2.</span><span>Chọn <strong>Ngày</strong>, <strong>Loại bữa</strong>, nhập <strong>Tên quán</strong> & kiểm tra số tiền.</span></li>
                       <li className="flex gap-2"><span className="font-bold text-emerald-800">3.</span><span>Chọn <strong>Người ứng tiền</strong> & tích <strong>Người tham gia</strong> → bấm <strong>Lưu</strong>.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-indigo-700">💡</span><span>Di chuột vào <strong>🧾 Xem bill</strong> / <strong>X người</strong> để xem nhanh; bấm bill để zoom & kéo ảnh.</span></li>
                     </ul>
                   </>
                 )}
@@ -659,8 +854,8 @@
                     </div>
                     <ul className="space-y-2.5 text-xs text-slate-600 leading-relaxed">
                       <li className="flex gap-2"><span className="font-bold text-amber-600">🏆</span><span>Thang <strong>300 – 850đ</strong>: Sòng phẳng (35%), Gánh bill (30%), Chuyên cần (15%), Đa dạng kèo (10%), Phong độ 5 bữa gần nhất (10%).</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-indigo-700">🔍</span><span>Di chuột hoặc bấm vào <strong>Điểm tín nhiệm</strong> để xem chi tiết từng tiêu chí.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">↩️</span><span>Bấm <strong className="text-rose-600">Xóa</strong> ở lịch sử thanh toán nếu cần hoàn tác.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-pink-600">🌸</span><span>Miễn đánh giá tín nhiệm cho các bạn nữ trong nhóm.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-indigo-700">🔍</span><span>Bấm vào <strong>Điểm tín nhiệm</strong> để xem chi tiết từng tiêu chí.</span></li>
                     </ul>
                   </>
                 )}
@@ -671,9 +866,8 @@
                       <h2 className="text-sm font-extrabold text-emerald-950 uppercase">Quản Lý Thành Viên</h2>
                     </div>
                     <ul className="space-y-2.5 text-xs text-slate-600 leading-relaxed">
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">1.</span><span>Mọi người có thể xem danh sách & bấm <strong>QR</strong> lấy mã chuyển khoản.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">2.</span><span>Bấm <strong>🔑 Mở khóa Admin</strong> để thêm/sửa STK và ảnh QR.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">3.</span><span>Sửa xong nhớ bấm <strong>🔒 Khóa lại</strong>.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">1.</span><span>Bấm <strong>🔑 Mở khóa Admin</strong> để sửa STK, QR và cấp <strong>tài khoản Chat</strong> cho từng thành viên.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">2.</span><span>Sửa xong nhớ bấm <strong>🔒 Khóa lại</strong>.</span></li>
                     </ul>
                   </>
                 )}
@@ -685,16 +879,186 @@
 
             {/* NỘI DUNG CHÍNH */}
             <main className="flex-1 min-w-0 w-full space-y-6">
-              {sync.st === 'error' && sync.err && (
-                <div className="bg-rose-100 border border-rose-400 text-rose-900 px-4 py-3 rounded-xl text-xs font-semibold flex justify-between items-center gap-2">
-                  <span>❌ Lỗi Google Firebase: {sync.err}</span>
-                  <button onClick={() => fetchCloud(false)} className="px-3 py-1 bg-rose-700 text-white rounded-lg font-bold">Thử lại</button>
-                </div>
-              )}
-              {sync.pushOld && IS_CLOUD && (
-                <div className="bg-amber-50 border-2 border-amber-400 text-amber-950 px-4 py-3 rounded-2xl text-xs font-semibold flex flex-wrap justify-between items-center gap-3">
-                  <span>📦 Có dữ liệu cũ trên máy ({members.length} thành viên, {meals.length} bữa ăn) nhưng Firebase đang trống.</span>
-                  <button onClick={pushOldToCloud} className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow">☁️ Đẩy lên Google</button>
+              {/* TAB 0: CHAT NỘI BỘ KIỂU WHATSAPP */}
+              {tab === 'chat' && (
+                <div className="bg-white rounded-2xl shadow-sm border border-emerald-900/15 overflow-hidden flex flex-col" style={{ height: '76vh', minHeight: '520px' }}>
+                  {!currentChatMember ? (
+                    <div className="flex-1 flex items-center justify-center p-6 chat-bg">
+                      <form onSubmit={handleChatLogin} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-xl border border-slate-200 space-y-4">
+                        <div className="text-center">
+                          <div className="w-14 h-14 rounded-2xl bg-emerald-900 text-white flex items-center justify-center text-2xl mx-auto mb-2 shadow">💬</div>
+                          <h2 className="text-lg font-extrabold text-emerald-950">Đăng Nhập Chat Trùm Group</h2>
+                          <p className="text-xs text-slate-500 mt-1">Nhập 1 lần đầu, máy sẽ tự nhớ cho các lần sau.</p>
+                        </div>
+                        <div className="space-y-2.5">
+                          <input type="text" placeholder="Tên đăng nhập (VD: cuong)" value={loginForm.username} onChange={e => setLoginForm(p => ({ ...p, username: e.target.value, err: '' }))}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold" />
+                          <input type="password" placeholder="Mật khẩu Chat..." value={loginForm.password} onChange={e => setLoginForm(p => ({ ...p, password: e.target.value, err: '' }))}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold" />
+                        </div>
+                        {loginForm.err && <div className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">⚠️ {loginForm.err}</div>}
+                        <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow">Vào Phòng Chat</button>
+                        <p className="text-[11px] text-slate-400 text-center">Chưa có tài khoản? Nhờ Admin cấp ở <strong>Tab 4. Thành viên</strong>.</p>
+                      </form>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Header Chat */}
+                      <div className="bg-emerald-900 text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-sm sm:text-base truncate">Trùm Group ({members.length} thành viên)</div>
+                          <div className="text-[11px] text-emerald-200 truncate">Đang chat với tư cách: <strong>{currentChatMember.name}</strong></div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button onClick={() => setCallModal('audio')} className="px-2.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-bold" title="Gọi thoại Jitsi">📞 Call</button>
+                          <button onClick={() => setCallModal('video')} className="px-2.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-bold" title="Gọi Video Jitsi">📹 Video</button>
+                          <button onClick={() => { if (confirm('Đăng xuất khỏi Chat trên máy này?')) { localStorage.removeItem('trumgroup_chat_auth'); setChatUser(null); } }}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[11px] font-bold">Thoát</button>
+                        </div>
+                      </div>
+
+                      {/* Danh sách tin nhắn (30 tin gần nhất) */}
+                      <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 chat-bg">
+                        {!chatMsgs.length && <div className="text-center text-xs text-slate-500 bg-white/80 rounded-xl py-2 px-4 max-w-xs mx-auto">Chưa có tin nhắn nào. Hãy mở bát đi anh em!</div>}
+                        {chatMsgs.map((msg, idx) => {
+                          const isMe = msg.senderId === currentChatMember.id;
+                          const dayLb = fmtDayLabel(msg.createdAt);
+                          const prevDayLb = idx > 0 ? fmtDayLabel(chatMsgs[idx - 1].createdAt) : '';
+                          const reacts = Object.values(msg.reactions || {});
+                          return (
+                            <React.Fragment key={msg.id}>
+                              {dayLb !== prevDayLb && (
+                                <div className="text-center my-2">
+                                  <span className="px-3 py-1 rounded-full bg-white/90 text-slate-600 text-[11px] font-bold shadow-sm">{dayLb}</span>
+                                </div>
+                              )}
+                              <div className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                                <div className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-sm relative group ${isMe ? 'bg-emerald-100 text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'}`}>
+                                  {!isMe && <div className="text-[11px] font-extrabold text-emerald-800 mb-0.5">{msg.senderName}</div>}
+
+                                  {msg.replyTo && (
+                                    <div className="bg-black/5 border-l-4 border-emerald-600 rounded px-2 py-1 mb-1.5 text-[11px]">
+                                      <div className="font-bold text-emerald-900">{msg.replyTo.senderName}</div>
+                                      <div className="text-slate-600 truncate">{msg.replyTo.text}</div>
+                                    </div>
+                                  )}
+
+                                  {msg.image && (
+                                    <img src={msg.image} alt="Camera" onClick={() => openBillView({ image: msg.image, title: `Ảnh của ${msg.senderName}`, date: fmtTime(msg.createdAt), totalBill: 0 })}
+                                      className="rounded-xl max-h-60 object-cover mb-1.5 cursor-pointer border border-black/10" />
+                                  )}
+                                  {msg.imageExpired && !msg.image && (
+                                    <div className="text-[11px] italic text-slate-400 bg-slate-100 rounded-lg px-2.5 py-1.5 mb-1">🖼️ Ảnh đã hết hạn lưu trữ (quá 30 ngày)</div>
+                                  )}
+
+                                  {msg.location && (
+                                    <a href={`https://www.google.com/maps?q=${msg.location.lat},${msg.location.lng}`} target="_blank" rel="noreferrer"
+                                      className="block bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 mb-1 hover:bg-emerald-100">
+                                      <div className="text-xs font-extrabold text-emerald-900">📍 Vị trí đã chia sẻ</div>
+                                      <div className="text-[11px] text-emerald-700 underline mt-0.5">Mở trên Google Maps ↗</div>
+                                    </a>
+                                  )}
+
+                                  {msg.poll && (
+                                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 mb-1 min-w-[210px] space-y-1.5">
+                                      <div className="text-xs font-extrabold text-amber-950">📊 {msg.poll.question}</div>
+                                      {(msg.poll.options || []).map((opt, oi) => {
+                                        const votes = msg.poll.votes || {};
+                                        const count = Object.values(votes).filter(v => v === oi).length;
+                                        const myVote = votes[currentChatMember.id] === oi;
+                                        return (
+                                          <button key={oi} onClick={() => handleVotePoll(msg, oi)}
+                                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold flex justify-between items-center border ${myVote ? 'bg-emerald-900 text-white border-emerald-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}>
+                                            <span>{opt}</span>
+                                            <span className="font-bold text-[11px]">{count}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  {msg.event && (
+                                    <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-2.5 mb-1 min-w-[210px] space-y-1">
+                                      <div className="text-xs font-extrabold text-indigo-950">📅 {msg.event.title}</div>
+                                      {msg.event.time && <div className="text-[11px] text-indigo-800">🕒 {msg.event.time}</div>}
+                                      {msg.event.place && <div className="text-[11px] text-indigo-800">📍 {msg.event.place}</div>}
+                                      <div className="flex items-center justify-between pt-1.5 border-t border-indigo-200/70 mt-1">
+                                        <span className="text-[11px] font-bold text-indigo-900">👥 {Object.keys(msg.event.going || {}).length} người tham gia</span>
+                                        <button onClick={() => handleToggleEvent(msg)}
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${msg.event.going?.[currentChatMember.id] ? 'bg-emerald-700 text-white' : 'bg-white text-indigo-900 border border-indigo-300'}`}>
+                                          {msg.event.going?.[currentChatMember.id] ? '✓ Đã đăng ký' : '+ Tham gia'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {msg.text && <div className="text-sm whitespace-pre-wrap break-words">{msg.text}</div>}
+
+                                  <div className="flex items-center justify-between gap-3 mt-1">
+                                    <div className="flex items-center gap-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                      <button onClick={() => setReplyTo(msg)} className="text-[11px] hover:underline text-slate-600 font-semibold">↩️</button>
+                                      {['😂', '❤️', '👍'].map(em => (
+                                        <button key={em} onClick={() => handleReactMsg(msg, em)} className="text-[11px] hover:scale-125 transition-transform">{em}</button>
+                                      ))}
+                                    </div>
+                                    <span className="text-[10px] text-slate-500">{fmtTime(msg.createdAt)}</span>
+                                  </div>
+
+                                  {reacts.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-1">
+                                      {Array.from(new Set(reacts)).map(em => (
+                                        <span key={em} className="px-1.5 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] shadow-sm">
+                                          {em} {reacts.filter(x => x === em).length}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </React.Fragment>
+                          );
+                        })}
+                        <div ref={chatEndRef} />
+                      </div>
+
+                      {/* Thanh Reply */}
+                      {replyTo && (
+                        <div className="bg-emerald-50 border-t border-emerald-200 px-3 py-1.5 flex items-center justify-between text-xs shrink-0">
+                          <div className="truncate">Đang trả lời <strong>{replyTo.senderName}</strong>: {replyTo.text || 'Đính kèm'}</div>
+                          <button onClick={() => setReplyTo(null)} className="font-bold text-slate-500 px-2">✕</button>
+                        </div>
+                      )}
+
+                      {/* Ngăn kéo đính kèm kiểu WhatsApp */}
+                      {showAttach && (
+                        <div className="bg-slate-50 border-t border-slate-200 p-3 grid grid-cols-4 gap-2 text-center shrink-0">
+                          <button onClick={() => camInputRef.current?.click()} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📷</span><span className="text-[11px] font-bold">Camera</span>
+                          </button>
+                          <button onClick={handleShareLocation} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📍</span><span className="text-[11px] font-bold">Vị trí</span>
+                          </button>
+                          <button onClick={() => { setShowAttach(false); setPollModal({ open: true, q: '', opts: ['', ''] }); }} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📊</span><span className="text-[11px] font-bold">Poll</span>
+                          </button>
+                          <button onClick={() => { setShowAttach(false); setEventModal({ open: true, title: '', time: '', place: '' }); }} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📅</span><span className="text-[11px] font-bold">Event</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Ô nhập tin nhắn */}
+                      <form onSubmit={(e) => { e.preventDefault(); if (chatText.trim()) sendChatMsg({ text: chatText.trim() }); }}
+                        className="bg-white border-t border-slate-200 p-2.5 flex items-center gap-2 shrink-0">
+                        <input ref={camInputRef} type="file" accept="image/*" capture="environment" onChange={handleCameraCapture} className="hidden" />
+                        <button type="button" onClick={() => setShowAttach(p => !p)} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-lg font-bold shrink-0">{showAttach ? '✕' : '➕'}</button>
+                        <button type="button" onClick={() => camInputRef.current?.click()} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-lg shrink-0" title="Chụp ảnh Camera">📷</button>
+                        <input type="text" placeholder="Nhắn tin cho Trùm Group..." value={chatText} onChange={e => setChatText(e.target.value)}
+                          className="flex-1 bg-slate-100 rounded-full px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+                        <button type="submit" className="px-4 h-10 rounded-full bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shrink-0">Gửi</button>
+                      </form>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -735,24 +1099,16 @@
                               <td className="py-3 px-2 sm:px-3 font-bold text-rose-700 break-words">{d?.name}</td>
                               <td className="py-3 px-2 sm:px-3 font-bold text-emerald-900">
                                 <div>{c?.name}</div>
-                                {c?.bankId && c?.accountNo && (
-                                  <div className="text-[11px] font-normal text-slate-500 mt-0.5 whitespace-nowrap">
-                                    {c.bankId}: {fmtAcc(c.accountNo)}
-                                  </div>
-                                )}
+                                {c?.bankId && c?.accountNo && <div className="text-[11px] font-normal text-slate-500 mt-0.5 whitespace-nowrap">{c.bankId}: {fmtAcc(c.accountNo)}</div>}
                               </td>
                               <td className="py-3 px-2 sm:px-3 font-extrabold text-sm sm:text-base text-rose-600 whitespace-nowrap">{fmtVND(tr.amount)}</td>
                               <td className="py-3 px-2 sm:px-3 text-center">
                                 <button onClick={() => openQR(c, tr.amount, `${d?.name} trả tiền ăn cho ${c?.name}`, `TrumGroup ${d?.name || ''}`)}
-                                  className="px-4 sm:px-6 py-2.5 sm:py-3 bg-emerald-900 hover:bg-emerald-950 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md active:scale-95 whitespace-nowrap">
-                                  💳 Mã QR
-                                </button>
+                                  className="px-4 sm:px-6 py-2.5 sm:py-3 bg-emerald-900 hover:bg-emerald-950 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md active:scale-95 whitespace-nowrap">💳 Mã QR</button>
                               </td>
                               <td className="py-3 px-2 sm:px-3 text-center border-l border-slate-100">
                                 <button onClick={() => markPaid(tr.fromId, tr.toId, tr.amount)}
-                                  className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded text-[11px] font-bold whitespace-nowrap">
-                                  ✓ Đã trả
-                                </button>
+                                  className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded text-[11px] font-bold whitespace-nowrap">✓ Đã trả</button>
                               </td>
                             </tr>
                           );
@@ -771,7 +1127,6 @@
                       <h2 className="text-base font-bold text-emerald-900">{editMealId ? '✏️ Chỉnh Sửa Bữa Ăn' : '+ Thêm Bữa Ăn Trưa / Liên Hoan'}</h2>
                       {editMealId && <button onClick={resetMeal} className="text-xs text-rose-600 font-bold underline">Hủy sửa</button>}
                     </div>
-
                     <div className="bg-emerald-50/70 border border-dashed border-emerald-300 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                       <div className="space-y-1 flex-1">
                         <label className="text-xs font-bold text-emerald-950 block">🧾 Upload ảnh hóa đơn — AI tự điền Tổng tiền Bill</label>
@@ -781,42 +1136,19 @@
                       </div>
                       {mealForm.billImage && (
                         <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-emerald-200 shadow-sm shrink-0">
-                          <button type="button" onClick={() => openBillView({ image: mealForm.billImage, title: mealForm.title || 'Xem trước hóa đơn', date: mealForm.date, totalBill: parseBill(mealForm.totalBill) })}
-                            className="rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-emerald-500">
+                          <button type="button" onClick={() => openBillView({ image: mealForm.billImage, title: mealForm.title || 'Xem trước hóa đơn', date: mealForm.date, totalBill: parseBill(mealForm.totalBill) })} className="rounded-lg overflow-hidden border border-slate-200">
                             <img src={mealForm.billImage} alt="Bill" className="w-14 h-14 object-cover" />
                           </button>
-                          <div className="space-y-1">
-                            <span className="text-[11px] font-bold text-emerald-700 block">✓ Đã đính kèm</span>
-                            <button type="button" onClick={() => { setMealForm(p => ({ ...p, billImage: '' })); setOcr({ st: 'idle', msg: '' }); if (billInputRef.current) billInputRef.current.value = ''; }}
-                              className="text-[11px] text-rose-600 font-bold hover:underline">Xóa ảnh</button>
-                          </div>
+                          <button type="button" onClick={() => { setMealForm(p => ({ ...p, billImage: '' })); setOcr({ st: 'idle', msg: '' }); if (billInputRef.current) billInputRef.current.value = ''; }} className="text-[11px] text-rose-600 font-bold hover:underline">Xóa ảnh</button>
                         </div>
                       )}
                     </div>
-
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                      <div>
-                        <label className="text-xs font-semibold text-slate-500 block mb-1">Ngày</label>
-                        <input type="date" value={mealForm.date} onChange={e => setMealForm({ ...mealForm, date: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm" />
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-slate-500 block mb-1">Loại bữa</label>
-                        <select value={mealForm.type} onChange={e => setMealForm({ ...mealForm, type: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-semibold">
-                          <option value="Ăn trưa">🍜 Ăn trưa</option>
-                          <option value="Liên hoan">🍻 Liên hoan</option>
-                          <option value="Khác">📌 Khác</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-slate-500 block mb-1">Tên quán / Nội dung</label>
-                        <input type="text" placeholder="VD: Bún chả, Lẩu..." value={mealForm.title} onChange={e => setMealForm({ ...mealForm, title: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm" />
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-slate-500 block mb-1">Tổng tiền Bill</label>
-                        <input type="text" inputMode="decimal" placeholder="VD: 1.250.000" value={mealForm.totalBill} onChange={e => setMealForm({ ...mealForm, totalBill: fmtBillInput(e.target.value) })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-bold text-emerald-900" />
-                      </div>
+                      <div><label className="text-xs font-semibold text-slate-500 block mb-1">Ngày</label><input type="date" value={mealForm.date} onChange={e => setMealForm({ ...mealForm, date: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm" /></div>
+                      <div><label className="text-xs font-semibold text-slate-500 block mb-1">Loại bữa</label><select value={mealForm.type} onChange={e => setMealForm({ ...mealForm, type: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-semibold"><option value="Ăn trưa">🍜 Ăn trưa</option><option value="Liên hoan">🍻 Liên hoan</option><option value="Khác">📌 Khác</option></select></div>
+                      <div><label className="text-xs font-semibold text-slate-500 block mb-1">Tên quán / Nội dung</label><input type="text" placeholder="VD: Bún chả, Lẩu..." value={mealForm.title} onChange={e => setMealForm({ ...mealForm, title: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm" /></div>
+                      <div><label className="text-xs font-semibold text-slate-500 block mb-1">Tổng tiền Bill</label><input type="text" inputMode="decimal" placeholder="VD: 1.250.000" value={mealForm.totalBill} onChange={e => setMealForm({ ...mealForm, totalBill: fmtBillInput(e.target.value) })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-bold text-emerald-900" /></div>
                     </div>
-
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
                       <div>
                         <label className="text-xs font-semibold text-slate-500 block mb-1">Người đứng ra trả tiền trước</label>
@@ -830,7 +1162,6 @@
                         <span className="font-extrabold text-emerald-950">{fmtVND(previewShare)}</span>
                       </div>
                     </div>
-
                     <div>
                       <div className="flex justify-between items-center mb-1.5">
                         <label className="text-xs font-bold text-slate-700 uppercase">Thành viên tham gia ăn:</label>
@@ -839,26 +1170,19 @@
                           <button type="button" onClick={() => setMealForm({ ...mealForm, participants: [] })} className="text-xs text-slate-500 font-semibold hover:underline">Bỏ chọn</button>
                         </div>
                       </div>
-                      {!members.length ? (
-                        <div className="text-xs text-slate-400 bg-slate-50 p-3 rounded-xl border border-slate-200">Chưa có thành viên. Hãy thêm ở Tab 4 trước.</div>
-                      ) : (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                          {members.map(m => {
-                            const chk = mealForm.participants.includes(m.id);
-                            return (
-                              <label key={m.id} className={`flex items-center gap-2 p-2 rounded-lg text-xs font-semibold cursor-pointer border ${chk ? 'bg-emerald-50 border-emerald-400 text-emerald-950' : 'bg-white border-slate-200 text-slate-500'}`}>
-                                <input type="checkbox" checked={chk} onChange={e => setMealForm({ ...mealForm, participants: e.target.checked ? [...mealForm.participants, m.id] : mealForm.participants.filter(id => id !== m.id) })} />
-                                <span className="truncate">{m.name}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      )}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        {members.map(m => {
+                          const chk = mealForm.participants.includes(m.id);
+                          return (
+                            <label key={m.id} className={`flex items-center gap-2 p-2 rounded-lg text-xs font-semibold cursor-pointer border ${chk ? 'bg-emerald-50 border-emerald-400 text-emerald-950' : 'bg-white border-slate-200 text-slate-500'}`}>
+                              <input type="checkbox" checked={chk} onChange={e => setMealForm({ ...mealForm, participants: e.target.checked ? [...mealForm.participants, m.id] : mealForm.participants.filter(id => id !== m.id) })} />
+                              <span className="truncate">{m.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
                     </div>
-
-                    <button onClick={saveMeal} className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow">
-                      {editMealId ? 'Cập Nhật Bữa Ăn' : 'Lưu Bữa Ăn & Chia Tiền'}
-                    </button>
+                    <button onClick={saveMeal} className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow">{editMealId ? 'Cập Nhật Bữa Ăn' : 'Lưu Bữa Ăn & Chia Tiền'}</button>
                   </div>
 
                   <div className="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-emerald-900/10">
@@ -892,43 +1216,27 @@
                             <tr key={n.id} className="hover:bg-slate-50 align-middle">
                               <td className="py-2.5 px-2 text-slate-600 break-words">{n.date}</td>
                               <td className="py-2.5 px-2 whitespace-nowrap">
-                                <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${n.type === 'Liên hoan' ? 'bg-amber-100 text-amber-800' : n.type === 'Khác' ? 'bg-indigo-100 text-indigo-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                                  {n.type || 'Ăn trưa'}
-                                </span>
+                                <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${n.type === 'Liên hoan' ? 'bg-amber-100 text-amber-800' : n.type === 'Khác' ? 'bg-indigo-100 text-indigo-800' : 'bg-emerald-100 text-emerald-800'}`}>{n.type || 'Ăn trưa'}</span>
                               </td>
                               <td className="py-2.5 px-2 font-bold text-slate-900 break-words">{n.title}</td>
                               <td className="py-2.5 px-2 text-emerald-800 font-semibold break-words">{payer?.name || 'Đã xóa'}</td>
                               <td className="py-2.5 px-2 font-bold text-emerald-950 whitespace-nowrap">{fmtBill(n.totalBill)}</td>
                               <td className="py-2.5 px-2 text-center">
                                 {n.billImage ? (
-                                  <button type="button"
-                                    onMouseEnter={(e) => setBillPop({ ...popPos(e, 150, 300), image: n.billImage, title: n.title, date: n.date })}
-                                    onMouseLeave={() => setBillPop(null)}
+                                  <button type="button" onMouseEnter={(e) => setBillPop({ ...popPos(e, 150, 300), image: n.billImage, title: n.title, date: n.date })} onMouseLeave={() => setBillPop(null)}
                                     onClick={(e) => { e.stopPropagation(); setBillPop(null); openBillView({ image: n.billImage, title: n.title, date: n.date, totalBill: n.totalBill }); }}
-                                    className="px-2 py-1 rounded-lg border bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200 font-bold text-[11px] whitespace-nowrap">
-                                    🧾 Xem bill
-                                  </button>
+                                    className="px-2 py-1 rounded-lg border bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200 font-bold text-[11px] whitespace-nowrap">🧾 Xem bill</button>
                                 ) : <span className="text-slate-300">-</span>}
                               </td>
                               <td className="py-2.5 px-2 text-center">
-                                <button type="button"
-                                  onMouseEnter={(e) => { if (!partPop?.pin) setPartPop({ ...popPos(e), mealId: n.id, names, pin: false }); }}
-                                  onMouseLeave={() => setPartPop(p => (p && !p.pin ? null : p))}
+                                <button type="button" onMouseEnter={(e) => { if (!partPop?.pin) setPartPop({ ...popPos(e), mealId: n.id, names, pin: false }); }} onMouseLeave={() => setPartPop(p => (p && !p.pin ? null : p))}
                                   onClick={(e) => { e.stopPropagation(); setPartPop(p => (p?.mealId === n.id && p.pin) ? null : { ...popPos(e), mealId: n.id, names, pin: true }); }}
-                                  className={`px-2 py-1 rounded-lg border font-bold text-[11px] whitespace-nowrap ${partPop?.mealId === n.id ? 'bg-emerald-900 text-white border-emerald-900' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'}`}>
-                                  {cnt} người
-                                </button>
+                                  className={`px-2 py-1 rounded-lg border font-bold text-[11px] whitespace-nowrap ${partPop?.mealId === n.id ? 'bg-emerald-900 text-white border-emerald-900' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'}`}>{cnt} người</button>
                               </td>
                               <td className="py-2.5 px-2 font-bold text-slate-700 whitespace-nowrap">{fmtVND(calcShare(n.totalBill, cnt))}</td>
                               <td className="py-2.5 px-2 text-center">
                                 <div className="flex flex-wrap justify-center gap-1">
-                                  <button onClick={() => {
-                                    setEditMealId(n.id);
-                                    setMealForm({ date: n.date, type: n.type || 'Ăn trưa', title: n.title, payerId: n.payerId, totalBill: fmtBillInput(String(n.totalBill || '').replace('.', ',')), participants: n.participants || [], billImage: n.billImage || '' });
-                                    setOcr({ st: 'idle', msg: '' });
-                                    if (billInputRef.current) billInputRef.current.value = '';
-                                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                                  }} className="px-2 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-[11px] font-bold">Sửa</button>
+                                  <button onClick={() => { setEditMealId(n.id); setMealForm({ date: n.date, type: n.type || 'Ăn trưa', title: n.title, payerId: n.payerId, totalBill: fmtBillInput(String(n.totalBill || '').replace('.', ',')), participants: n.participants || [], billImage: n.billImage || '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="px-2 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-[11px] font-bold">Sửa</button>
                                   <button onClick={() => delMeal(n)} className="px-2 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-[11px] font-bold">Xóa</button>
                                 </div>
                               </td>
@@ -941,35 +1249,19 @@
                 </div>
               )}
 
-              {/* TAB 3: CÔNG NỢ & BẢNG VÀNG VINH DANH (CHUẨN FICO 300-850 - KHÔNG CUỘN NGANG) */}
+              {/* TAB 3: CÔNG NỢ & BẢNG VÀNG VINH DANH */}
               {tab === 'congno' && (
                 <div className="space-y-6">
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10">
-                      <span className="text-xs text-slate-500 font-semibold">Tổng tiền ăn trưa</span>
-                      <div className="text-xl font-extrabold text-emerald-800 mt-1">{fmtVND(sum.lunch)}</div>
-                    </div>
-                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10">
-                      <span className="text-xs text-slate-500 font-semibold">Tổng tiền liên hoan</span>
-                      <div className="text-xl font-extrabold text-amber-700 mt-1">{fmtVND(sum.party)}</div>
-                    </div>
-                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10">
-                      <span className="text-xs text-slate-500 font-semibold">Tổng chi cả nhóm</span>
-                      <div className="text-xl font-extrabold text-slate-900 mt-1">{fmtVND(sum.all)}</div>
-                      {sum.other > 0 && <div className="text-[11px] text-indigo-700 font-semibold mt-0.5">Trong đó khác: {fmtVND(sum.other)}</div>}
-                    </div>
-                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10">
-                      <span className="text-xs text-slate-500 font-semibold">Nợ chưa tất toán</span>
-                      <div className={`text-xl font-extrabold mt-1 ${sum.unpaid > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{fmtVND(sum.unpaid)}</div>
-                    </div>
+                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10"><span className="text-xs text-slate-500 font-semibold">Tổng tiền ăn trưa</span><div className="text-xl font-extrabold text-emerald-800 mt-1">{fmtVND(sum.lunch)}</div></div>
+                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10"><span className="text-xs text-slate-500 font-semibold">Tổng tiền liên hoan</span><div className="text-xl font-extrabold text-amber-700 mt-1">{fmtVND(sum.party)}</div></div>
+                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10"><span className="text-xs text-slate-500 font-semibold">Tổng chi cả nhóm</span><div className="text-xl font-extrabold text-slate-900 mt-1">{fmtVND(sum.all)}</div>{sum.other > 0 && <div className="text-[11px] text-indigo-700 font-semibold mt-0.5">Khác: {fmtVND(sum.other)}</div>}</div>
+                    <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10"><span className="text-xs text-slate-500 font-semibold">Nợ chưa tất toán</span><div className={`text-xl font-extrabold mt-1 ${sum.unpaid > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{fmtVND(sum.unpaid)}</div></div>
                   </div>
 
                   <div className="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-amber-300/60">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xl">🏆</span>
-                        <h2 className="text-lg font-extrabold text-amber-900">Bảng Vàng Vinh Danh & Tổng Hợp Công Nợ</h2>
-                      </div>
+                      <div className="flex items-center gap-2"><span className="text-xl">🏆</span><h2 className="text-lg font-extrabold text-amber-900">Bảng Vàng Vinh Danh & Tổng Hợp Công Nợ</h2></div>
                       <span className="text-xs text-amber-700/90 italic">* Xếp hạng FICO (300–850đ). Bấm điểm xem chi tiết.</span>
                     </div>
                     <table className="w-full text-left text-xs sm:text-sm">
@@ -988,9 +1280,9 @@
                         {!ranked.length ? (
                           <tr><td colSpan="7" className="text-center py-6 text-slate-400">Chưa có thành viên nào.</td></tr>
                         ) : ranked.map((m, i) => {
-                          const st = stats[m.id] || { paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0, attended: 0, credit: { ranked: false, score: 0, tier: null, bd: null } };
+                          const st = stats[m.id] || { paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0, attended: 0, credit: { ranked: false, exempt: false, score: 0, tier: null, bd: null } };
                           const cr = st.credit;
-                          const badge = cr.ranked && i < 3 ? ['🥇', '🥈', '🥉'][i] : (cr.ranked ? `#${i + 1}` : '-');
+                          const badge = cr.ranked && i < 3 ? ['🥇', '🥈', '🥉'][i] : (cr.ranked ? `#${i + 1}` : (cr.exempt ? '🌸' : '-'));
                           const bg = cr.ranked && i === 0 ? 'bg-amber-50/70 hover:bg-amber-50' : cr.ranked && i === 1 ? 'bg-slate-50/90 hover:bg-slate-100/70' : cr.ranked && i === 2 ? 'bg-orange-50/40 hover:bg-orange-50/70' : 'hover:bg-slate-50';
                           return (
                             <tr key={m.id} className={`${bg} align-middle`}>
@@ -1000,7 +1292,9 @@
                                 <div className="text-[11px] font-normal text-slate-400">{st.attended} bữa</div>
                               </td>
                               <td className="py-2.5 px-2">
-                                {cr.ranked ? (
+                                {cr.exempt ? (
+                                  <span className="inline-block px-2.5 py-1 rounded-xl border bg-pink-50 text-pink-700 border-pink-200 text-[11px] font-bold">🌸 Ưu tiên phái đẹp</span>
+                                ) : cr.ranked ? (
                                   <button type="button"
                                     onMouseEnter={(e) => { if (!scorePop?.pin) setScorePop({ ...popPos(e, 165, 250), memberId: m.id, name: m.name, credit: cr, pin: false }); }}
                                     onMouseLeave={() => setScorePop(p => (p && !p.pin ? null : p))}
@@ -1009,23 +1303,11 @@
                                     <span className="font-extrabold whitespace-nowrap">{cr.tier.icon} {cr.score}đ</span>
                                     <span className="font-semibold opacity-90">{cr.tier.label}</span>
                                   </button>
-                                ) : (
-                                  <span className="text-xs text-slate-400 italic">Chưa xếp hạng</span>
-                                )}
+                                ) : <span className="text-xs text-slate-400 italic">Chưa xếp hạng</span>}
                               </td>
                               <td className="py-2.5 px-2 font-bold leading-snug">
-                                {st.net > 0 && (
-                                  <div className="text-emerald-700">
-                                    <span className="block text-[11px] font-semibold">Được nhận lại</span>
-                                    <span className="whitespace-nowrap">+{fmtVND(st.net)}</span>
-                                  </div>
-                                )}
-                                {st.net < 0 && (
-                                  <div className="text-rose-600">
-                                    <span className="block text-[11px] font-semibold">Cần đóng thêm</span>
-                                    <span className="whitespace-nowrap">-{fmtVND(Math.abs(st.net))}</span>
-                                  </div>
-                                )}
+                                {st.net > 0 && <div className="text-emerald-700"><span className="block text-[11px] font-semibold">Được nhận lại</span><span className="whitespace-nowrap">+{fmtVND(st.net)}</span></div>}
+                                {st.net < 0 && <div className="text-rose-600"><span className="block text-[11px] font-semibold">Cần đóng thêm</span><span className="whitespace-nowrap">-{fmtVND(Math.abs(st.net))}</span></div>}
                                 {st.net === 0 && <span className="text-slate-400 font-semibold text-xs">Hết nợ (0đ)</span>}
                               </td>
                               <td className={`py-2.5 px-2 whitespace-nowrap ${st.paidOut > 0 ? 'font-extrabold text-emerald-800' : 'text-slate-400'}`}>{fmtVND(st.paidOut)}</td>
@@ -1045,13 +1327,7 @@
                     <h3 className="text-base font-bold mb-3 text-emerald-950">Lịch Sử Đã Thanh Toán Công Nợ ({settlements.length})</h3>
                     <table className="w-full text-left text-sm whitespace-nowrap">
                       <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
-                        <tr>
-                          <th className="py-2.5 px-3">Ngày ghi nhận</th>
-                          <th className="py-2.5 px-3">Người chuyển</th>
-                          <th className="py-2.5 px-3">Người nhận</th>
-                          <th className="py-2.5 px-3">Số tiền</th>
-                          <th className="py-2.5 px-3 text-center">Hoàn tác</th>
-                        </tr>
+                        <tr><th className="py-2.5 px-3">Ngày</th><th className="py-2.5 px-3">Người chuyển</th><th className="py-2.5 px-3">Người nhận</th><th className="py-2.5 px-3">Số tiền</th><th className="py-2.5 px-3 text-center">Hoàn tác</th></tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {!settlements.length ? (
@@ -1062,9 +1338,7 @@
                             <td className="py-3 px-3 font-bold text-slate-900">{members.find(m => m.id === s.fromId)?.name || 'Đã xóa'}</td>
                             <td className="py-3 px-3 font-bold text-emerald-800">{members.find(m => m.id === s.toId)?.name || 'Đã xóa'}</td>
                             <td className="py-3 px-3 font-bold text-emerald-700">{fmtVND(s.amount)}</td>
-                            <td className="py-3 px-3 text-center">
-                              <button onClick={() => delSettlement(s)} className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold">Xóa</button>
-                            </td>
+                            <td className="py-3 px-3 text-center"><button onClick={() => delSettlement(s)} className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold">Xóa</button></td>
                           </tr>
                         ))}
                       </tbody>
@@ -1073,34 +1347,21 @@
                 </div>
               )}
 
-              {/* TAB 4: THÀNH VIÊN */}
+              {/* TAB 4: THÀNH VIÊN (KÈM TÀI KHOẢN CHAT) */}
               {tab === 'thanhvien' && (
                 <div className="space-y-6">
                   {!isAdmin ? (
                     <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <span className="text-2xl">🔒</span>
-                        <div>
-                          <h3 className="text-sm font-extrabold uppercase text-amber-300">Tab Thành Viên & Ngân Hàng Đang Khóa</h3>
-                          <p className="text-xs text-slate-300 mt-0.5">Chế độ chỉ xem nhằm tránh sửa nhầm STK & ảnh QR. Chỉ Admin mới mở khóa được.</p>
-                        </div>
-                      </div>
-                      <button disabled={sync.st === 'loading'} onClick={() => setAdminModal({ mode: adminHash ? 'unlock' : 'setup', cur: '', next: '', conf: '', err: '' })}
-                        className="px-4 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold shrink-0">
-                        {sync.st === 'loading' ? '⏳ Đang tải...' : adminHash ? '🔑 Mở khóa Admin' : '🔐 Tạo mật khẩu Admin'}
+                      <div className="flex items-start gap-3"><span className="text-2xl">🔒</span><div><h3 className="text-sm font-extrabold uppercase text-amber-300">Tab Thành Viên & Ngân Hàng Đang Khóa</h3><p className="text-xs text-slate-300 mt-0.5">Chỉ Admin mới mở khóa sửa STK, QR và cấp tài khoản Chat.</p></div></div>
+                      <button disabled={sync.st === 'loading'} onClick={() => setAdminModal({ mode: adminHash ? 'unlock' : 'setup', cur: '', next: '', conf: '', err: '' })} className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-bold shrink-0">
+                        {adminHash ? '🔑 Mở khóa Admin' : '🔐 Tạo mật khẩu Admin'}
                       </button>
                     </div>
                   ) : (
                     <div className="bg-emerald-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <span className="text-2xl">🔓</span>
-                        <div>
-                          <h3 className="text-sm font-extrabold uppercase text-emerald-200">Đã Mở Khóa Quyền Admin</h3>
-                          <p className="text-xs text-emerald-100/80 mt-0.5">Bạn có thể thêm, sửa, xóa thành viên và ảnh QR.</p>
-                        </div>
-                      </div>
+                      <div className="flex items-center gap-3"><span className="text-2xl">🔓</span><div><h3 className="text-sm font-extrabold uppercase text-emerald-200">Đã Mở Khóa Quyền Admin</h3><p className="text-xs text-emerald-100/80 mt-0.5">Thêm/sửa thành viên, ảnh QR và tài khoản đăng nhập Chat.</p></div></div>
                       <div className="flex gap-2 shrink-0">
-                        <button onClick={() => setAdminModal({ mode: 'change', cur: '', next: '', conf: '', err: '' })} className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 border border-emerald-600 rounded-xl text-xs font-bold">🔑 Đổi mật khẩu</button>
+                        <button onClick={() => setAdminModal({ mode: 'change', cur: '', next: '', conf: '', err: '' })} className="px-3 py-1.5 bg-emerald-800 border border-emerald-600 rounded-xl text-xs font-bold">🔑 Đổi mật khẩu</button>
                         <button onClick={() => { sessionStorage.removeItem('trumgroup_admin_token'); setIsAdmin(false); resetMem(); }} className="px-3.5 py-1.5 bg-white text-emerald-950 rounded-xl text-xs font-bold">🔒 Khóa lại</button>
                       </div>
                     </div>
@@ -1112,29 +1373,18 @@
                         <h3 className="text-base font-bold text-emerald-900">{editMemId ? '✏️ Sửa Thành Viên' : '+ Thêm Thành Viên Trùm Group'}</h3>
                         {editMemId && <button onClick={resetMem} className="text-xs text-rose-600 font-bold underline">Hủy sửa</button>}
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                        <div>
-                          <label className="text-xs font-semibold text-slate-500 block mb-1">Họ tên / Biệt danh *</label>
-                          <input type="text" placeholder="VD: Minh Béo" value={memForm.name} onChange={e => setMemForm({ ...memForm, name: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
-                        </div>
-                        <div>
-                          <label className="text-xs font-semibold text-slate-500 block mb-1">Ngân hàng (VCB, TCB...)</label>
-                          <input type="text" placeholder="VCB" value={memForm.bankId} onChange={e => setMemForm({ ...memForm, bankId: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase" />
-                        </div>
-                        <div>
-                          <label className="text-xs font-semibold text-slate-500 block mb-1">Số tài khoản (STK)</label>
-                          <input type="text" placeholder="0123456789" value={memForm.accountNo} onChange={e => setMemForm({ ...memForm, accountNo: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold" />
-                        </div>
-                        <div>
-                          <label className="text-xs font-semibold text-slate-500 block mb-1">Tên chủ TK (Không dấu)</label>
-                          <input type="text" placeholder="NGUYEN VAN A" value={memForm.accountName} onChange={e => setMemForm({ ...memForm, accountName: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase" />
-                        </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div><label className="text-xs font-semibold text-slate-500 block mb-1">Họ tên / Biệt danh *</label><input type="text" placeholder="VD: Đắc Cường" value={memForm.name} onChange={e => setMemForm({ ...memForm, name: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm" /></div>
+                        <div><label className="text-xs font-semibold text-slate-500 block mb-1">Ngân hàng (VCB, TCB...)</label><input type="text" placeholder="VCB" value={memForm.bankId} onChange={e => setMemForm({ ...memForm, bankId: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase" /></div>
+                        <div><label className="text-xs font-semibold text-slate-500 block mb-1">Số tài khoản (STK)</label><input type="text" placeholder="0123456789" value={memForm.accountNo} onChange={e => setMemForm({ ...memForm, accountNo: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold" /></div>
+                        <div><label className="text-xs font-semibold text-slate-500 block mb-1">Tên chủ TK (Không dấu)</label><input type="text" placeholder="NGUYEN VAN A" value={memForm.accountName} onChange={e => setMemForm({ ...memForm, accountName: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase" /></div>
+                        <div><label className="text-xs font-semibold text-emerald-800 block mb-1">💬 Tên đăng nhập Chat</label><input type="text" placeholder="VD: cuong" value={memForm.username} onChange={e => setMemForm({ ...memForm, username: e.target.value })} className="w-full bg-emerald-50/50 border border-emerald-300 rounded-lg px-3 py-1.5 text-sm font-semibold" /></div>
+                        <div><label className="text-xs font-semibold text-emerald-800 block mb-1">🔑 Mật khẩu Chat {editMemId && '(để trống nếu giữ cũ)'}</label><input type="password" placeholder="Tối thiểu 3 ký tự" value={memForm.chatPass} onChange={e => setMemForm({ ...memForm, chatPass: e.target.value })} className="w-full bg-emerald-50/50 border border-emerald-300 rounded-lg px-3 py-1.5 text-sm" /></div>
                       </div>
                       <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div className="space-y-1">
                           <label className="text-xs font-bold text-slate-700 block">📷 Ảnh QR chuyển khoản (Tùy chọn)</label>
-                          <input ref={qrInputRef} type="file" accept="image/*" onChange={uploadQR}
-                            className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-100 file:text-emerald-900 cursor-pointer" />
+                          <input ref={qrInputRef} type="file" accept="image/*" onChange={uploadQR} className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-100 file:text-emerald-900 cursor-pointer" />
                         </div>
                         {memForm.qrImage && (
                           <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-slate-200 shrink-0">
@@ -1143,9 +1393,7 @@
                           </div>
                         )}
                       </div>
-                      <button onClick={saveMember} className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow">
-                        {editMemId ? 'Cập Nhật Thông Tin' : 'Thêm Thành Viên Vào Nhóm'}
-                      </button>
+                      <button onClick={saveMember} className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow">{editMemId ? 'Cập Nhật Thông Tin' : 'Thêm Thành Viên Vào Nhóm'}</button>
                     </div>
                   )}
 
@@ -1153,35 +1401,21 @@
                     <h3 className="text-base font-bold mb-3 text-emerald-950">Danh Sách Thành Viên ({members.length})</h3>
                     <table className="w-full text-left text-sm whitespace-nowrap">
                       <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
-                        <tr>
-                          <th className="py-2.5 px-3">Họ tên / Biệt danh</th>
-                          <th className="py-2.5 px-3">Ngân hàng & STK</th>
-                          <th className="py-2.5 px-3">Chủ tài khoản</th>
-                          <th className="py-2.5 px-3 text-center">Ảnh QR</th>
-                          <th className="py-2.5 px-3 text-center">Thao tác</th>
-                        </tr>
+                        <tr><th className="py-2.5 px-3">Họ tên</th><th className="py-2.5 px-3">Tài khoản Chat</th><th className="py-2.5 px-3">Ngân hàng & STK</th><th className="py-2.5 px-3 text-center">Ảnh QR</th><th className="py-2.5 px-3 text-center">Thao tác</th></tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {!members.length ? (
-                          <tr><td colSpan="5" className="text-center py-6 text-slate-400">Chưa có thành viên nào.</td></tr>
-                        ) : members.map(m => (
+                        {members.map(m => (
                           <tr key={m.id} className="hover:bg-slate-50">
                             <td className="py-3 px-3 font-bold text-slate-900">{m.name}</td>
+                            <td className="py-3 px-3 text-xs">{m.username ? <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">@{m.username}</span> : <span className="text-slate-400 italic">Chưa cấp</span>}</td>
                             <td className="py-3 px-3 text-xs font-semibold text-slate-700">{m.bankId && m.accountNo ? `${m.bankId}: ${fmtAcc(m.accountNo)}` : <span className="text-slate-400 italic">Chưa cập nhật</span>}</td>
-                            <td className="py-3 px-3 text-xs text-slate-600">{m.accountName || '-'}</td>
-                            <td className="py-3 px-3 text-center">
-                              {m.qrImage ? (
-                                <button onClick={() => openQR(m, 0, `Mã QR của ${m.name}`)} className="border border-emerald-200 rounded-lg p-0.5 bg-white">
-                                  <img src={m.qrImage} alt="QR" className="w-9 h-9 object-contain rounded" />
-                                </button>
-                              ) : <span className="text-[11px] text-slate-400 italic">Chưa up</span>}
-                            </td>
+                            <td className="py-3 px-3 text-center">{m.qrImage ? <button onClick={() => openQR(m, 0, `Mã QR của ${m.name}`)} className="border border-emerald-200 rounded-lg p-0.5 bg-white"><img src={m.qrImage} alt="QR" className="w-9 h-9 object-contain rounded" /></button> : <span className="text-[11px] text-slate-400 italic">-</span>}</td>
                             <td className="py-3 px-3 text-center space-x-1">
-                              {(m.qrImage || (m.bankId && m.accountNo)) && <button onClick={() => openQR(m, 0, `Mã QR của ${m.name}`)} className="px-2.5 py-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded text-xs font-bold">QR</button>}
+                              {(m.qrImage || (m.bankId && m.accountNo)) && <button onClick={() => openQR(m, 0, `Mã QR của ${m.name}`)} className="px-2.5 py-1 bg-emerald-50 text-emerald-800 rounded text-xs font-bold">QR</button>}
                               {isAdmin && (
                                 <>
-                                  <button onClick={() => { setEditMemId(m.id); setMemForm({ name: m.name, bankId: m.bankId || '', accountNo: m.accountNo || '', accountName: m.accountName || '', qrImage: m.qrImage || '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="px-2.5 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-xs font-bold">Sửa</button>
-                                  <button onClick={() => delMember(m)} className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold">Xóa</button>
+                                  <button onClick={() => { setEditMemId(m.id); setMemForm({ name: m.name, bankId: m.bankId || '', accountNo: m.accountNo || '', accountName: m.accountName || '', qrImage: m.qrImage || '', username: m.username || '', chatPass: '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="px-2.5 py-1 bg-amber-50 text-amber-700 rounded text-xs font-bold">Sửa</button>
+                                  <button onClick={() => delMember(m)} className="px-2.5 py-1 bg-rose-50 text-rose-600 rounded text-xs font-bold">Xóa</button>
                                 </>
                               )}
                             </td>
@@ -1194,6 +1428,54 @@
               )}
             </main>
           </div>
+
+          {/* MODAL GỌI JITSI MEET */}
+          {callModal && (
+            <div className="fixed inset-0 bg-slate-950/90 z-50 flex flex-col p-3">
+              <div className="flex items-center justify-between text-white mb-2 px-1">
+                <div className="font-extrabold text-sm">{callModal === 'video' ? '📹 Video Call' : '📞 Voice Call'} — Trùm Group (Jitsi Meet)</div>
+                <div className="flex gap-2">
+                  <a href={`https://meet.jit.si/${JITSI_ROOM}`} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs font-bold">Mở tab mới ↗</a>
+                  <button onClick={() => setCallModal(null)} className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold">✕ Kết thúc</button>
+                </div>
+              </div>
+              <iframe
+                src={`https://meet.jit.si/${JITSI_ROOM}#userInfo.displayName="${encodeURIComponent(currentChatMember?.name || 'ThanhVien')}"&config.startWithVideoMuted=${callModal === 'audio' ? 'true' : 'false'}`}
+                allow="camera; microphone; fullscreen; display-capture"
+                className="w-full flex-1 rounded-2xl border border-white/15 bg-black"
+              />
+            </div>
+          )}
+
+          {/* MODAL TẠO POLL */}
+          {pollModal.open && (
+            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <form onSubmit={handleCreatePoll} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-3 relative">
+                <button type="button" onClick={() => setPollModal({ open: false, q: '', opts: ['', ''] })} className="absolute top-4 right-4 w-8 h-8 bg-slate-100 rounded-full font-bold text-slate-600">✕</button>
+                <h4 className="font-extrabold text-base text-emerald-950">📊 Tạo Bình Chọn (Poll)</h4>
+                <input type="text" placeholder="Câu hỏi (VD: Trưa nay ăn gì?)" value={pollModal.q} onChange={e => setPollModal(p => ({ ...p, q: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold" />
+                {pollModal.opts.map((o, i) => (
+                  <input key={i} type="text" placeholder={`Lựa chọn ${i + 1}`} value={o} onChange={e => setPollModal(p => ({ ...p, opts: p.opts.map((x, idx) => idx === i ? e.target.value : x) }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                ))}
+                <button type="button" onClick={() => setPollModal(p => ({ ...p, opts: [...p.opts, ''] }))} className="text-xs font-bold text-emerald-800 hover:underline">+ Thêm lựa chọn</button>
+                <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-900 text-white font-bold text-sm">Gửi Bình Chọn</button>
+              </form>
+            </div>
+          )}
+
+          {/* MODAL TẠO EVENT */}
+          {eventModal.open && (
+            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <form onSubmit={handleCreateEvent} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-3 relative">
+                <button type="button" onClick={() => setEventModal({ open: false, title: '', time: '', place: '' })} className="absolute top-4 right-4 w-8 h-8 bg-slate-100 rounded-full font-bold text-slate-600">✕</button>
+                <h4 className="font-extrabold text-base text-emerald-950">📅 Tạo Sự Kiện (Event)</h4>
+                <input type="text" placeholder="Tên sự kiện (VD: Liên hoan cuối tuần)" value={eventModal.title} onChange={e => setEventModal(p => ({ ...p, title: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold" />
+                <input type="text" placeholder="Thời gian (VD: 18h30 Thứ 6)" value={eventModal.time} onChange={e => setEventModal(p => ({ ...p, time: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                <input type="text" placeholder="Địa điểm (VD: Đại Lâm Mộc)" value={eventModal.place} onChange={e => setEventModal(p => ({ ...p, place: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-900 text-white font-bold text-sm">Tạo Sự Kiện</button>
+              </form>
+            </div>
+          )}
 
           {/* POPUP CHI TIẾT ĐIỂM TÍN NHIỆM FICO */}
           {scorePop && scorePop.credit?.bd && (
@@ -1220,47 +1502,32 @@
               className="z-50 w-64 max-w-[90vw] bg-slate-900 text-white rounded-2xl p-2.5 shadow-2xl border border-indigo-400/40 pointer-events-none">
               <div className="text-[11px] font-bold text-indigo-300 mb-1.5 truncate">🧾 {billPop.title} · {billPop.date}</div>
               <img src={billPop.image} alt="Bill" className="w-full max-h-64 object-contain rounded-xl bg-white" />
-              <div className="text-[10px] text-slate-400 text-center mt-1.5">Bấm để phóng to & kéo xem số tiền</div>
             </div>
           )}
 
-          {/* MODAL XEM BILL TOÀN MÀN HÌNH + ZOOM & KÉO */}
+          {/* MODAL XEM BILL / ẢNH TOÀN MÀN HÌNH + ZOOM & KÉO */}
           {billModal && (
             <div onClick={() => setBillModal(null)} className="fixed inset-0 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center z-50 p-3">
               <div onClick={e => e.stopPropagation()} className="w-full max-w-5xl max-h-[94vh] flex flex-col items-center">
                 <div className="w-full flex flex-wrap items-center justify-between gap-2 text-white mb-3 px-1">
-                  <div className="min-w-0">
-                    <h4 className="font-extrabold text-base truncate">🧾 {billModal.title}</h4>
-                    <p className="text-xs text-slate-300">{billModal.date}{billModal.totalBill > 0 ? ` • Tổng Bill: ${fmtBill(billModal.totalBill)}` : ''}</p>
-                  </div>
+                  <div className="min-w-0"><h4 className="font-extrabold text-base truncate">🧾 {billModal.title}</h4><p className="text-xs text-slate-300">{billModal.date}{billModal.totalBill > 0 ? ` • Tổng Bill: ${fmtBill(billModal.totalBill)}` : ''}</p></div>
                   <div className="flex items-center gap-1.5">
-                    <button onClick={() => adjZoom(-0.5)} disabled={zoom <= 1} className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 font-bold">−</button>
-                    <button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} className="px-3 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold min-w-[60px]">{Math.round(zoom * 100)}%</button>
-                    <button onClick={() => adjZoom(0.5)} disabled={zoom >= 4} className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 font-bold">+</button>
-                    <button onClick={() => setBillModal(null)} className="w-9 h-9 ml-1 rounded-full bg-white/15 hover:bg-white/25 font-bold">✕</button>
+                    <button onClick={() => adjZoom(-0.5)} disabled={zoom <= 1} className="w-9 h-9 rounded-xl bg-white/15 font-bold">−</button>
+                    <button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} className="px-3 h-9 rounded-xl bg-white/15 text-xs font-bold min-w-[60px]">{Math.round(zoom * 100)}%</button>
+                    <button onClick={() => adjZoom(0.5)} disabled={zoom >= 4} className="w-9 h-9 rounded-xl bg-white/15 font-bold">+</button>
+                    <button onClick={() => setBillModal(null)} className="w-9 h-9 ml-1 rounded-full bg-white/15 font-bold">✕</button>
                   </div>
                 </div>
-                <div
-                  onWheel={(e) => { e.preventDefault(); adjZoom(e.deltaY < 0 ? 0.25 : -0.25); }}
-                  onMouseDown={(e) => { e.preventDefault(); startDrag(e.clientX, e.clientY); }}
-                  onMouseMove={(e) => moveDrag(e.clientX, e.clientY)}
-                  onMouseUp={() => setDragging(false)}
-                  onMouseLeave={() => setDragging(false)}
-                  onTouchStart={(e) => e.touches.length === 1 && startDrag(e.touches[0].clientX, e.touches[0].clientY)}
-                  onTouchMove={(e) => e.touches.length === 1 && moveDrag(e.touches[0].clientX, e.touches[0].clientY)}
-                  onTouchEnd={() => setDragging(false)}
+                <div onWheel={(e) => { e.preventDefault(); adjZoom(e.deltaY < 0 ? 0.25 : -0.25); }} onMouseDown={(e) => { e.preventDefault(); startDrag(e.clientX, e.clientY); }} onMouseMove={(e) => moveDrag(e.clientX, e.clientY)} onMouseUp={() => setDragging(false)} onMouseLeave={() => setDragging(false)} onTouchStart={(e) => e.touches.length === 1 && startDrag(e.touches[0].clientX, e.touches[0].clientY)} onTouchMove={(e) => e.touches.length === 1 && moveDrag(e.touches[0].clientX, e.touches[0].clientY)} onTouchEnd={() => setDragging(false)}
                   className={`w-full h-[76vh] overflow-hidden rounded-2xl bg-slate-900/70 border border-white/10 flex items-center justify-center select-none touch-none ${zoom > 1 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'}`}>
-                  <img src={billModal.image} alt="Bill" draggable={false}
-                    onClick={() => { if (dragRef.current.moved) { dragRef.current.moved = false; return; } if (zoom < 2) setZoom(2); else { setZoom(1); setPan({ x: 0, y: 0 }); } }}
-                    style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
-                    className={`max-w-full max-h-full object-contain rounded-xl bg-white ${dragging ? 'transition-none' : 'transition-transform duration-150'}`} />
+                  <img src={billModal.image} alt="Bill" draggable={false} onClick={() => { if (dragRef.current.moved) { dragRef.current.moved = false; return; } if (zoom < 2) setZoom(2); else { setZoom(1); setPan({ x: 0, y: 0 }); } }}
+                    style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }} className={`max-w-full max-h-full object-contain rounded-xl bg-white ${dragging ? 'transition-none' : 'transition-transform duration-150'}`} />
                 </div>
-                <p className="text-[11px] text-slate-400 mt-2">Cuộn chuột hoặc bấm +/− để zoom (400%). Giữ chuột trái kéo ảnh để xem rõ số tiền.</p>
               </div>
             </div>
           )}
 
-          {/* POPUP DANH SÁCH NGƯỜI THAM GIA */}
+          {/* POPUP NGƯỜI THAM GIA */}
           {partPop && (
             <div onClick={e => e.stopPropagation()} style={{ position: 'fixed', left: partPop.left, top: partPop.top, transform: partPop.above ? 'translate(-50%,-100%)' : 'translate(-50%,0)' }}
               className={`z-50 w-64 max-w-[90vw] bg-slate-900 text-white rounded-2xl p-3.5 shadow-2xl border border-emerald-500/30 ${partPop.pin ? 'pointer-events-auto' : 'pointer-events-none'}`}>
@@ -1268,9 +1535,7 @@
                 <span className="text-[11px] font-bold uppercase text-emerald-300">👥 Tham gia · {partPop.names.length}</span>
                 {partPop.pin && <button onClick={() => setPartPop(null)} className="w-5 h-5 rounded-full bg-slate-800 text-[10px] font-bold">✕</button>}
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {partPop.names.map((nm, i) => <span key={i} className="px-2 py-0.5 rounded-lg bg-emerald-900/70 border border-emerald-700/60 text-xs font-semibold text-emerald-100">{nm}</span>)}
-              </div>
+              <div className="flex flex-wrap gap-1.5">{partPop.names.map((nm, i) => <span key={i} className="px-2 py-0.5 rounded-lg bg-emerald-900/70 border border-emerald-700/60 text-xs font-semibold text-emerald-100">{nm}</span>)}</div>
             </div>
           )}
 
@@ -1279,13 +1544,9 @@
             <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
               <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl relative">
                 <button onClick={() => setAdminModal({ mode: null, cur: '', next: '', conf: '', err: '' })} className="absolute top-4 right-4 w-8 h-8 bg-slate-100 rounded-full font-bold text-slate-600">✕</button>
-                <h4 className="font-extrabold text-base text-emerald-950 mb-3 pr-6">
-                  {adminModal.mode === 'setup' ? '🔐 Tạo Mật Khẩu Admin' : adminModal.mode === 'unlock' ? '🔑 Mở Khóa Admin' : '🔑 Đổi Mật Khẩu Admin'}
-                </h4>
+                <h4 className="font-extrabold text-base text-emerald-950 mb-3 pr-6">{adminModal.mode === 'setup' ? '🔐 Tạo Mật Khẩu Admin' : adminModal.mode === 'unlock' ? '🔑 Mở Khóa Admin' : '🔑 Đổi Mật Khẩu Admin'}</h4>
                 <form onSubmit={submitAdmin} className="space-y-3">
-                  {(adminModal.mode === 'unlock' || adminModal.mode === 'change') && (
-                    <input type="password" autoFocus placeholder={adminModal.mode === 'change' ? 'Mật khẩu hiện tại' : 'Nhập mật khẩu Admin...'} value={adminModal.cur} onChange={e => setAdminModal(p => ({ ...p, cur: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm" />
-                  )}
+                  {(adminModal.mode === 'unlock' || adminModal.mode === 'change') && <input type="password" autoFocus placeholder={adminModal.mode === 'change' ? 'Mật khẩu hiện tại' : 'Nhập mật khẩu Admin...'} value={adminModal.cur} onChange={e => setAdminModal(p => ({ ...p, cur: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm" />}
                   {(adminModal.mode === 'setup' || adminModal.mode === 'change') && (
                     <>
                       <input type="password" placeholder="Mật khẩu mới (tối thiểu 4 ký tự)" value={adminModal.next} onChange={e => setAdminModal(p => ({ ...p, next: e.target.value }))} className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm" />
@@ -1320,11 +1581,7 @@
                   )}
                 </div>
                 {qrModal.amount > 0 && <div className="text-lg font-extrabold text-rose-600 mb-4">Cần chuyển: {fmtVND(qrModal.amount)}</div>}
-                {qrModal.accountNo && (
-                  <button onClick={() => { navigator.clipboard.writeText(qrModal.accountNo); alert('Đã copy STK: ' + qrModal.accountNo); }} className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow">
-                    Copy Số Tài Khoản
-                  </button>
-                )}
+                {qrModal.accountNo && <button onClick={() => { navigator.clipboard.writeText(qrModal.accountNo); alert('Đã copy STK: ' + qrModal.accountNo); }} className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow">Copy Số Tài Khoản</button>}
               </div>
             </div>
           )}
