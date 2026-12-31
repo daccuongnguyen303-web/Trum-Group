@@ -32,13 +32,147 @@
 
     const BASE_DB_URL = FIREBASE_DB_URL.replace(/\/+$/, '');
     const IS_CLOUD_ENABLED = FIREBASE_DB_URL.startsWith('https://') && FIREBASE_DB_URL.includes('firebase');
-    const CLOUD_ENDPOINT = IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data.json` : ''; const getCloudFieldEndpoint = (field) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}.json` : ''; const getCloudItemEndpoint = (field, key) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}/${encodeURIComponent(key)}.json` : '';
+    const CLOUD_ENDPOINT = IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data.json` : '';
+    const getCloudFieldEndpoint = (field) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}.json` : '';
+    const getCloudItemEndpoint = (field, key) => IS_CLOUD_ENABLED ? `${BASE_DB_URL}/trumgroup_data/${field}/${encodeURIComponent(key)}.json` : '';
 
     // Ngưỡng bỏ qua nợ lẻ do chênh lệch làm tròn (< 100đ coi như đã hết nợ)
     const DEBT_IGNORE_THRESHOLD = 100;
 
     // Tạo ID duy nhất có hậu tố ngẫu nhiên để nhiều người bấm cùng 1 mili-giây không bị trùng
-    const makeUniqueId = (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;  // Chuẩn hóa dữ liệu từ Firebase (hỗ trợ cả dạng Array cũ và dạng Object theo ID mới) const normalizeCollection = (raw, sortDesc = false) => { if (!raw \vert{}\vert{} typeof raw !== 'object') return []; const entries = Array.isArray(raw) ? raw.map((item, idx) => [String(idx), item]) : Object.entries(raw);  const list = entries .filter(([, item]) => item && typeof item === 'object') .map(([key, item]) => ({ ...item, _fbKey: key }));  if (sortDesc) { list.sort((a, b) => { const ta = a.createdAt \vert{}\vert{} (a.date ? new Date(a.date).getTime() : 0); const tb = b.createdAt \vert{}\vert{} (b.date ? new Date(b.date).getTime() : 0); if (tb !== ta) return tb - ta; return String(b.id \vert{}\vert{} b._fbKey).localeCompare(String(a.id \vert{}\vert{} a._fbKey)); }); } return list; };  const stripMeta = (item) => { const { _fbKey, ...clean } = item; return clean; };  const THREAT_MESSAGES = [ "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!", "🔥 Nhắn gửi các đồng chí nợ tiền ăn: Bún chả vẫn thơm, liên hoan vẫn zô nhiệt tình mà tiền thì lẩn đi đâu? Chuyển khoản ngay cho chủ chi kẻo bị bêu tên toàn Trùm Group!", "🚨 Khất nợ tiền cơm là hành vi thiếu văn hóa! Ai chậm đóng chuẩn bị tinh thần bữa sau đứng rửa bát trừ nợ.", "⚡ Thông báo nghiêm túc: Trùm Group sống bằng tình cảm và sự sòng phẳng. Đừng để chủ chi phải nhìn bát cơm mà rơi nước mắt, chuyển khoản ngay và luôn!", "💀 Đời ngắn ngủi, đừng để tên mình chễm chệ trên bảng nợ xấu Trùm Group. Uy tín lên, quét QR thanh toán ngay!", "🤣 Nhà nối đuôi nhà đầy trên mõm, lúc tính Bill nhậu Ất túi không!", "🍑💨 Nhập tiệc tỉa mồi nhanh nhất bàn, Chốt Bill ngoảnh đuýt Ất biến luôn!", "🤡 Mõm anh to nhất khi ăn, Bill lên 1 phát Ất hèn ngay", "😏 Ất ta ngão nghệ khoe thân, Bill hơi nhiều tý lờ lờ đi ngay" ];  const formatVND = (num) => Math.round(num \vert{}\vert{} 0).toLocaleString('vi-VN') + 'đ';  const formatBillDisplay = (num) => Number(num \vert{}\vert{} 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + 'đ';  // Làm tròn lên phần chia mỗi người (VD: 10.000 / 3 = 3.334đ) const calcPerPersonShare = (bill, count) => { const b = Number(bill \vert{}\vert{} 0); const c = Number(count \vert{}\vert{} 0); if (b <= 0 \vert{}\vert{} c <= 0) return 0; return Math.ceil(b / c); };  // Định dạng ô nhập Tổng tiền Bill: tách 3 số bằng dấu "." và lẻ đồng bằng dấu "," const formatBillInput = (value) => { if (value === '' \vert{}\vert{} value === null \vert{}\vert{} value === undefined) return ''; const cleaned = String(value).replace(/[^\d,]/g, ''); if (!cleaned) return ''; const commaIdx = cleaned.indexOf(','); let intPart = commaIdx >= 0 ? cleaned.slice(0, commaIdx) : cleaned; const decPart = commaIdx >= 0 ? cleaned.slice(commaIdx + 1).replace(/,/g, '') : null;  if (intPart.length > 1) { intPart = intPart.replace(/^0+(?=\d)/, ''); } if (intPart === '' && decPart !== null) { intPart = '0'; } const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); return decPart !== null ? `${formattedInt},${decPart}` : formattedInt; };  const parseBillInput = (value) => { if (typeof value === 'number') return isNaN(value) ? 0 : value; if (!value) return 0; const normalized = String(value).replace(/\./g, '').replace(',', '.'); const num = parseFloat(normalized); return isNaN(num) ? 0 : num; };  const numberToBillInput = (num) => { if (num === '' \vert{}\vert{} num === null \vert{}\vert{} num === undefined) return ''; return formatBillInput(String(num).replace('.', ',')); };  // Trích xuất tổng tiền hóa đơn từ văn bản OCR (ưu tiên dòng chứa từ khóa tổng tiền) const extractBillTotalFromText = (rawText) => { if (!rawText) return null; const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean); const totalKeywords = /(t[oổô]ng\s*c[oộô]ng\vert{}t[oổô]ng\s*ti[eềê]n\vert{}t[oổô]ng\s*thanh\s*to[aá]n\vert{}th[aà]nh\s*ti[eềê]n\vert{}ph[aả]i\s*tr[aả]\vert{}c[aầ]n\s*thanh\s*to[aá]n\vert{}grand\s*total\vert{}total\vert{}amount\s*due\vert{}t[oổô]ng\b)/i; const ignoreKeywords = /(ti[eềê]n\s*th[uừ]a\vert{}ti[eềê]n\s*kh[aá]ch\s*[dđ][uư]a\vert{}kh[aá]ch\s*[dđ][uư]a\vert{}change\vert{}gi[aả]m\s*gi[aá]\vert{}discount\vert{}vat\vert{}thu[eế]\vert{}sdt\vert{}hotline\vert{}tel\vert{}phone)/i;  const parseNumbersInLine = (line) => { const matches = line.match(/\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?\vert{}\d{5,9}/g) \vert{}\vert{} []; return matches .map(m => { const digitsOnly = m.replace(/[^\d]/g, ''); if (digitsOnly.startsWith('0') && digitsOnly.length >= 9) return 0; const num = parseInt(digitsOnly, 10); return isNaN(num) ? 0 : num; }) .filter(n => n >= 10000 && n <= 500000000); };  let keywordCandidates = []; let allCandidates = [];  lines.forEach((line, idx) => { const nums = parseNumbersInLine(line); if (nums.length === 0) return; const maxInLine = Math.max(...nums); const isIgnored = ignoreKeywords.test(line);  if (!isIgnored) { allCandidates.push(maxInLine); } if (totalKeywords.test(line) && !isIgnored) { keywordCandidates.push({ amount: maxInLine, idx }); } });  if (keywordCandidates.length > 0) { return keywordCandidates[keywordCandidates.length - 1].amount; } if (allCandidates.length > 0) { return Math.max(...allCandidates); } return null; };  // Mã hóa mật khẩu Admin bằng SHA-256 (không lưu mật khẩu gốc trong code hay database) const hashSecret = async (text) => { const salted = `trumgroup_v1::${text}`;
+    const makeUniqueId = (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    // Chuẩn hóa dữ liệu từ Firebase (hỗ trợ cả dạng Array cũ và dạng Object theo ID mới)
+    const normalizeCollection = (raw, sortDesc = false) => {
+      if (!raw || typeof raw !== 'object') return [];
+      const entries = Array.isArray(raw)
+        ? raw.map((item, idx) => [String(idx), item])
+        : Object.entries(raw);
+
+      const list = entries
+        .filter(([, item]) => item && typeof item === 'object')
+        .map(([key, item]) => ({ ...item, _fbKey: key }));
+
+      if (sortDesc) {
+        list.sort((a, b) => {
+          const ta = a.createdAt || (a.date ? new Date(a.date).getTime() : 0);
+          const tb = b.createdAt || (b.date ? new Date(b.date).getTime() : 0);
+          if (tb !== ta) return tb - ta;
+          return String(b.id || b._fbKey).localeCompare(String(a.id || a._fbKey));
+        });
+      }
+      return list;
+    };
+
+    const stripMeta = (item) => {
+      const { _fbKey, ...clean } = item;
+      return clean;
+    };
+
+    const THREAT_MESSAGES = [
+      "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!",
+      "🔥 Nhắn gửi các đồng chí nợ tiền ăn: Bún chả vẫn thơm, liên hoan vẫn zô nhiệt tình mà tiền thì lẩn đi đâu? Chuyển khoản ngay cho chủ chi kẻo bị bêu tên toàn Trùm Group!",
+      "🚨 Khất nợ tiền cơm là hành vi thiếu văn hóa! Ai chậm đóng chuẩn bị tinh thần bữa sau đứng rửa bát trừ nợ.",
+      "⚡ Thông báo nghiêm túc: Trùm Group sống bằng tình cảm và sự sòng phẳng. Đừng để chủ chi phải nhìn bát cơm mà rơi nước mắt, chuyển khoản ngay và luôn!",
+      "💀 Đời ngắn ngủi, đừng để tên mình chễm chệ trên bảng nợ xấu Trùm Group. Uy tín lên, quét QR thanh toán ngay!",
+      "🤣 Nhà nối đuôi nhà đầy trên mõm, lúc tính Bill nhậu Ất túi không!",
+      "🍑💨 Nhập tiệc tỉa mồi nhanh nhất bàn, Chốt Bill ngoảnh đuýt Ất biến luôn!",
+      "🤡 Mõm anh to nhất khi ăn, Bill lên 1 phát Ất hèn ngay",
+      "😏 Ất ta ngão nghệ khoe thân, Bill hơi nhiều tý lờ lờ đi ngay"
+    ];
+
+    const formatVND = (num) => Math.round(num || 0).toLocaleString('vi-VN') + 'đ';
+
+    const formatBillDisplay = (num) => Number(num || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + 'đ';
+
+    // Làm tròn lên phần chia mỗi người (VD: 10.000 / 3 = 3.334đ)
+    const calcPerPersonShare = (bill, count) => {
+      const b = Number(bill || 0);
+      const c = Number(count || 0);
+      if (b <= 0 || c <= 0) return 0;
+      return Math.ceil(b / c);
+    };
+
+    // Định dạng ô nhập Tổng tiền Bill: tách 3 số bằng dấu "." và lẻ đồng bằng dấu ","
+    const formatBillInput = (value) => {
+      if (value === '' || value === null || value === undefined) return '';
+      const cleaned = String(value).replace(/[^\d,]/g, '');
+      if (!cleaned) return '';
+      const commaIdx = cleaned.indexOf(',');
+      let intPart = commaIdx >= 0 ? cleaned.slice(0, commaIdx) : cleaned;
+      const decPart = commaIdx >= 0 ? cleaned.slice(commaIdx + 1).replace(/,/g, '') : null;
+
+      if (intPart.length > 1) {
+        intPart = intPart.replace(/^0+(?=\d)/, '');
+      }
+      if (intPart === '' && decPart !== null) {
+        intPart = '0';
+      }
+      const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      return decPart !== null ? `${formattedInt},${decPart}` : formattedInt;
+    };
+
+    const parseBillInput = (value) => {
+      if (typeof value === 'number') return isNaN(value) ? 0 : value;
+      if (!value) return 0;
+      const normalized = String(value).replace(/\./g, '').replace(',', '.');
+      const num = parseFloat(normalized);
+      return isNaN(num) ? 0 : num;
+    };
+
+    const numberToBillInput = (num) => {
+      if (num === '' || num === null || num === undefined) return '';
+      return formatBillInput(String(num).replace('.', ','));
+    };
+
+    // Trích xuất tổng tiền hóa đơn từ văn bản OCR (ưu tiên dòng chứa từ khóa tổng tiền)
+    const extractBillTotalFromText = (rawText) => {
+      if (!rawText) return null;
+      const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const totalKeywords = /(t[oổô]ng\s*c[oộô]ng|t[oổô]ng\s*ti[eềê]n|t[oổô]ng\s*thanh\s*to[aá]n|th[aà]nh\s*ti[eềê]n|ph[aả]i\s*tr[aả]|c[aầ]n\s*thanh\s*to[aá]n|grand\s*total|total|amount\s*due|t[oổô]ng\b)/i;
+      const ignoreKeywords = /(ti[eềê]n\s*th[uừ]a|ti[eềê]n\s*kh[aá]ch\s*[dđ][uư]a|kh[aá]ch\s*[dđ][uư]a|change|gi[aả]m\s*gi[aá]|discount|vat|thu[eế]|sdt|hotline|tel|phone)/i;
+
+      const parseNumbersInLine = (line) => {
+        const matches = line.match(/\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?|\d{5,9}/g) || [];
+        return matches
+          .map(m => {
+            const digitsOnly = m.replace(/[^\d]/g, '');
+            if (digitsOnly.startsWith('0') && digitsOnly.length >= 9) return 0;
+            const num = parseInt(digitsOnly, 10);
+            return isNaN(num) ? 0 : num;
+          })
+          .filter(n => n >= 10000 && n <= 500000000);
+      };
+
+      let keywordCandidates = [];
+      let allCandidates = [];
+
+      lines.forEach((line, idx) => {
+        const nums = parseNumbersInLine(line);
+        if (nums.length === 0) return;
+        const maxInLine = Math.max(...nums);
+        const isIgnored = ignoreKeywords.test(line);
+
+        if (!isIgnored) {
+          allCandidates.push(maxInLine);
+        }
+        if (totalKeywords.test(line) && !isIgnored) {
+          keywordCandidates.push({ amount: maxInLine, idx });
+        }
+      });
+
+      if (keywordCandidates.length > 0) {
+        return keywordCandidates[keywordCandidates.length - 1].amount;
+      }
+      if (allCandidates.length > 0) {
+        return Math.max(...allCandidates);
+      }
+      return null;
+    };
+
+    // Mã hóa mật khẩu Admin bằng SHA-256 (không lưu mật khẩu gốc trong code hay database)
+    const hashSecret = async (text) => {
+      const salted = `trumgroup_v1::${text}`;
       if (window.crypto && window.crypto.subtle) {
         const encoded = new TextEncoder().encode(salted);
         const hashBuffer = await window.crypto.subtle.digest('SHA-256', encoded);
@@ -523,7 +657,246 @@
               setMealForm(prev => ({ ...prev, totalBill: formatBillInput(String(detected)) }));
               setOcrStatus({
                 state: 'success',
-                message: `✅ AI đã tự điền: ${formatVND(detected)} (bạn kiểm tra lại nếu cần)` }); } else { setOcrStatus({ state: 'warn', message: '⚠️ Đã tải ảnh lên nhưng AI chưa đọc rõ tổng tiền, vui lòng nhập tay.' }); } } else { setOcrStatus({ state: 'warn', message: '⚠️ Đã tải ảnh lên (chưa tải được bộ đọc AI, vui lòng nhập tay số tiền).' }); } } catch (err) { setOcrStatus({ state: 'warn', message: '⚠️ Không thể đọc tự động hóa đơn, vui lòng nhập tay số tiền.' }); } };  const resetMealForm = () => { setMealForm({ date: todayStr, type: 'Ăn trưa', title: '', payerId: '', totalBill: '', participants: [], billImage: '' }); setOcrStatus({ state: 'idle', message: '' }); if (billFileInputRef.current) billFileInputRef.current.value = ''; };  const openAdminModal = (mode) => { setAdminModalError(''); setAdminInput({ current: '', next: '', confirm: '' }); setAdminModalMode(mode); };  const handleAdminSubmit = async (e) => { e.preventDefault(); setAdminModalError('');  if (adminModalMode === 'setup') { if (adminInput.next.length < 4) { setAdminModalError('Mật khẩu phải có ít nhất 4 ký tự.'); return; } if (adminInput.next !== adminInput.confirm) { setAdminModalError('Nhập lại mật khẩu không khớp.'); return; } const hashed = await hashSecret(adminInput.next); const ok = await saveFieldToCloud('adminHash', hashed); if (!ok) return; setAdminHash(hashed); saveStorage('trumgroup_admin_hash', hashed); sessionStorage.setItem('trumgroup_admin_token', hashed); setIsAdmin(true); setAdminModalMode(null); alert('Đã thiết lập mật khẩu Admin thành công! Chỉ mình bạn có mật khẩu này mới sửa được Tab Thành viên.'); return; }  if (adminModalMode === 'unlock') { if (!adminInput.current) { setAdminModalError('Vui lòng nhập mật khẩu Admin.'); return; } const hashed = await hashSecret(adminInput.current); if (hashed !== adminHash) { setAdminModalError('Mật khẩu Admin không chính xác!'); return; } sessionStorage.setItem('trumgroup_admin_token', hashed); setIsAdmin(true); setAdminModalMode(null); return; }  if (adminModalMode === 'change') { const oldHashed = await hashSecret(adminInput.current); if (oldHashed !== adminHash) { setAdminModalError('Mật khẩu hiện tại không đúng!'); return; } if (adminInput.next.length < 4) { setAdminModalError('Mật khẩu mới phải có ít nhất 4 ký tự.'); return; } if (adminInput.next !== adminInput.confirm) { setAdminModalError('Nhập lại mật khẩu mới không khớp.'); return; } const newHashed = await hashSecret(adminInput.next); const ok = await saveFieldToCloud('adminHash', newHashed); if (!ok) return; setAdminHash(newHashed); saveStorage('trumgroup_admin_hash', newHashed); sessionStorage.setItem('trumgroup_admin_token', newHashed); setAdminModalMode(null); alert('Đã đổi mật khẩu Admin thành công!'); } };  const handleLockAdmin = () => { sessionStorage.removeItem('trumgroup_admin_token'); setIsAdmin(false); setEditingMemberId(null); resetMemberForm(); };  // Tính toán công nợ tối ưu + xếp hạng Bảng Vàng Vinh Danh theo Đã ứng (Trả Bill) const { stats, rankedMembers, transfers, summary } = useMemo(() => { const memberStats = {}; members.forEach(m => { memberStats[m.id] = { ...m, paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0 }; });  let totalLunch = 0; let totalParty = 0; let totalOther = 0;  meals.forEach(item => { const bill = Number(item.totalBill \vert{}\vert{} 0); if (item.type === 'Liên hoan') totalParty += bill; else if (item.type === 'Khác') totalOther += bill; else totalLunch += bill;  if (memberStats[item.payerId]) { memberStats[item.payerId].paidOut += bill; }  const validParticipants = (item.participants \vert{}\vert{} []).filter(pid => memberStats[pid]); const count = validParticipants.length; if (count > 0) { const share = calcPerPersonShare(bill, count); const diff = bill - share * count; const payerInMeal = validParticipants.includes(item.payerId);  validParticipants.forEach(pid => { if (payerInMeal && pid === item.payerId) { memberStats[pid].consumed += (share + diff); } else { memberStats[pid].consumed += share; } });  if (!payerInMeal && memberStats[item.payerId]) { memberStats[item.payerId].consumed += diff; } } });  settlements.forEach(s => { const amt = Number(s.amount \vert{}\vert{} 0); if (memberStats[s.fromId]) memberStats[s.fromId].settledOut += amt; if (memberStats[s.toId]) memberStats[s.toId].settledIn += amt; });  const debtors = []; const creditors = [];  Object.values(memberStats).forEach(st => { st.net = (st.paidOut - st.consumed) + st.settledOut - st.settledIn; if (Math.abs(st.net) < DEBT_IGNORE_THRESHOLD) { st.net = 0; }  if (st.net <= -DEBT_IGNORE_THRESHOLD) { debtors.push({ id: st.id, amount: Math.abs(st.net) }); } else if (st.net >= DEBT_IGNORE_THRESHOLD) { creditors.push({ id: st.id, amount: st.net }); } });  debtors.sort((a, b) => b.amount - a.amount); creditors.sort((a, b) => b.amount - a.amount);  const transferList = []; let i = 0; let j = 0; while (i < debtors.length && j < creditors.length) { const payAmt = Math.min(debtors[i].amount, creditors[j].amount); if (payAmt >= DEBT_IGNORE_THRESHOLD) { transferList.push({ fromId: debtors[i].id, toId: creditors[j].id, amount: Math.round(payAmt) }); } debtors[i].amount -= payAmt; creditors[j].amount -= payAmt; if (debtors[i].amount < DEBT_IGNORE_THRESHOLD) i++; if (creditors[j].amount < DEBT_IGNORE_THRESHOLD) j++; }  const totalUnpaid = transferList.reduce((acc, t) => acc + t.amount, 0);  // Xếp hạng Bảng Vàng Vinh Danh: Đã ứng (Trả Bill) từ cao xuống thấp const rankedList = [...members].sort((a, b) => { const paidA = memberStats[a.id]?.paidOut \vert{}\vert{} 0; const paidB = memberStats[b.id]?.paidOut \vert{}\vert{} 0; if (paidB !== paidA) return paidB - paidA; const consA = memberStats[a.id]?.consumed \vert{}\vert{} 0; const consB = memberStats[b.id]?.consumed \vert{}\vert{} 0; if (consB !== consA) return consB - consA; return String(a.name \vert{}\vert{} '').localeCompare(String(b.name \vert{}\vert{} ''), 'vi'); });  return { stats: memberStats, rankedMembers: rankedList, transfers: transferList, summary: { totalLunch, totalParty, totalOther, totalAll: totalLunch + totalParty + totalOther, totalUnpaid } }; }, [members, meals, settlements]);  const openQRModal = (receiver, amount, label, addInfo) => { const hasBankInfo = Boolean(receiver?.bankId && receiver?.accountNo); const hasUploadedQR = Boolean(receiver?.qrImage);  if (!receiver \vert{}\vert{} (!hasBankInfo && !hasUploadedQR)) { alert(`${receiver?.name || 'Người nhận'} chưa cập nhật thông tin ngân hàng hoặc ảnh QR ở tab Thành viên!`);
+                message: `✅ AI đã tự điền: ${formatVND(detected)} (bạn kiểm tra lại nếu cần)`
+              });
+            } else {
+              setOcrStatus({
+                state: 'warn',
+                message: '⚠️ Đã tải ảnh lên nhưng AI chưa đọc rõ tổng tiền, vui lòng nhập tay.'
+              });
+            }
+          } else {
+            setOcrStatus({
+              state: 'warn',
+              message: '⚠️ Đã tải ảnh lên (chưa tải được bộ đọc AI, vui lòng nhập tay số tiền).'
+            });
+          }
+        } catch (err) {
+          setOcrStatus({
+            state: 'warn',
+            message: '⚠️ Không thể đọc tự động hóa đơn, vui lòng nhập tay số tiền.'
+          });
+        }
+      };
+
+      const resetMealForm = () => {
+        setMealForm({
+          date: todayStr,
+          type: 'Ăn trưa',
+          title: '',
+          payerId: '',
+          totalBill: '',
+          participants: [],
+          billImage: ''
+        });
+        setOcrStatus({ state: 'idle', message: '' });
+        if (billFileInputRef.current) billFileInputRef.current.value = '';
+      };
+
+      const openAdminModal = (mode) => {
+        setAdminModalError('');
+        setAdminInput({ current: '', next: '', confirm: '' });
+        setAdminModalMode(mode);
+      };
+
+      const handleAdminSubmit = async (e) => {
+        e.preventDefault();
+        setAdminModalError('');
+
+        if (adminModalMode === 'setup') {
+          if (adminInput.next.length < 4) {
+            setAdminModalError('Mật khẩu phải có ít nhất 4 ký tự.');
+            return;
+          }
+          if (adminInput.next !== adminInput.confirm) {
+            setAdminModalError('Nhập lại mật khẩu không khớp.');
+            return;
+          }
+          const hashed = await hashSecret(adminInput.next);
+          const ok = await saveFieldToCloud('adminHash', hashed);
+          if (!ok) return;
+          setAdminHash(hashed);
+          saveStorage('trumgroup_admin_hash', hashed);
+          sessionStorage.setItem('trumgroup_admin_token', hashed);
+          setIsAdmin(true);
+          setAdminModalMode(null);
+          alert('Đã thiết lập mật khẩu Admin thành công! Chỉ mình bạn có mật khẩu này mới sửa được Tab Thành viên.');
+          return;
+        }
+
+        if (adminModalMode === 'unlock') {
+          if (!adminInput.current) {
+            setAdminModalError('Vui lòng nhập mật khẩu Admin.');
+            return;
+          }
+          const hashed = await hashSecret(adminInput.current);
+          if (hashed !== adminHash) {
+            setAdminModalError('Mật khẩu Admin không chính xác!');
+            return;
+          }
+          sessionStorage.setItem('trumgroup_admin_token', hashed);
+          setIsAdmin(true);
+          setAdminModalMode(null);
+          return;
+        }
+
+        if (adminModalMode === 'change') {
+          const oldHashed = await hashSecret(adminInput.current);
+          if (oldHashed !== adminHash) {
+            setAdminModalError('Mật khẩu hiện tại không đúng!');
+            return;
+          }
+          if (adminInput.next.length < 4) {
+            setAdminModalError('Mật khẩu mới phải có ít nhất 4 ký tự.');
+            return;
+          }
+          if (adminInput.next !== adminInput.confirm) {
+            setAdminModalError('Nhập lại mật khẩu mới không khớp.');
+            return;
+          }
+          const newHashed = await hashSecret(adminInput.next);
+          const ok = await saveFieldToCloud('adminHash', newHashed);
+          if (!ok) return;
+          setAdminHash(newHashed);
+          saveStorage('trumgroup_admin_hash', newHashed);
+          sessionStorage.setItem('trumgroup_admin_token', newHashed);
+          setAdminModalMode(null);
+          alert('Đã đổi mật khẩu Admin thành công!');
+        }
+      };
+
+      const handleLockAdmin = () => {
+        sessionStorage.removeItem('trumgroup_admin_token');
+        setIsAdmin(false);
+        setEditingMemberId(null);
+        resetMemberForm();
+      };
+
+      // Tính toán công nợ tối ưu + xếp hạng Bảng Vàng Vinh Danh theo Đã ứng (Trả Bill)
+      const { stats, rankedMembers, transfers, summary } = useMemo(() => {
+        const memberStats = {};
+        members.forEach(m => {
+          memberStats[m.id] = {
+            ...m,
+            paidOut: 0,
+            consumed: 0,
+            settledOut: 0,
+            settledIn: 0,
+            net: 0
+          };
+        });
+
+        let totalLunch = 0;
+        let totalParty = 0;
+        let totalOther = 0;
+
+        meals.forEach(item => {
+          const bill = Number(item.totalBill || 0);
+          if (item.type === 'Liên hoan') totalParty += bill;
+          else if (item.type === 'Khác') totalOther += bill;
+          else totalLunch += bill;
+
+          if (memberStats[item.payerId]) {
+            memberStats[item.payerId].paidOut += bill;
+          }
+
+          const validParticipants = (item.participants || []).filter(pid => memberStats[pid]);
+          const count = validParticipants.length;
+          if (count > 0) {
+            const share = calcPerPersonShare(bill, count);
+            const diff = bill - share * count;
+            const payerInMeal = validParticipants.includes(item.payerId);
+
+            validParticipants.forEach(pid => {
+              if (payerInMeal && pid === item.payerId) {
+                memberStats[pid].consumed += (share + diff);
+              } else {
+                memberStats[pid].consumed += share;
+              }
+            });
+
+            if (!payerInMeal && memberStats[item.payerId]) {
+              memberStats[item.payerId].consumed += diff;
+            }
+          }
+        });
+
+        settlements.forEach(s => {
+          const amt = Number(s.amount || 0);
+          if (memberStats[s.fromId]) memberStats[s.fromId].settledOut += amt;
+          if (memberStats[s.toId]) memberStats[s.toId].settledIn += amt;
+        });
+
+        const debtors = [];
+        const creditors = [];
+
+        Object.values(memberStats).forEach(st => {
+          st.net = (st.paidOut - st.consumed) + st.settledOut - st.settledIn;
+          if (Math.abs(st.net) < DEBT_IGNORE_THRESHOLD) {
+            st.net = 0;
+          }
+
+          if (st.net <= -DEBT_IGNORE_THRESHOLD) {
+            debtors.push({ id: st.id, amount: Math.abs(st.net) });
+          } else if (st.net >= DEBT_IGNORE_THRESHOLD) {
+            creditors.push({ id: st.id, amount: st.net });
+          }
+        });
+
+        debtors.sort((a, b) => b.amount - a.amount);
+        creditors.sort((a, b) => b.amount - a.amount);
+
+        const transferList = [];
+        let i = 0;
+        let j = 0;
+        while (i < debtors.length && j < creditors.length) {
+          const payAmt = Math.min(debtors[i].amount, creditors[j].amount);
+          if (payAmt >= DEBT_IGNORE_THRESHOLD) {
+            transferList.push({
+              fromId: debtors[i].id,
+              toId: creditors[j].id,
+              amount: Math.round(payAmt)
+            });
+          }
+          debtors[i].amount -= payAmt;
+          creditors[j].amount -= payAmt;
+          if (debtors[i].amount < DEBT_IGNORE_THRESHOLD) i++;
+          if (creditors[j].amount < DEBT_IGNORE_THRESHOLD) j++;
+        }
+
+        const totalUnpaid = transferList.reduce((acc, t) => acc + t.amount, 0);
+
+        // Xếp hạng Bảng Vàng Vinh Danh: Đã ứng (Trả Bill) từ cao xuống thấp
+        const rankedList = [...members].sort((a, b) => {
+          const paidA = memberStats[a.id]?.paidOut || 0;
+          const paidB = memberStats[b.id]?.paidOut || 0;
+          if (paidB !== paidA) return paidB - paidA;
+          const consA = memberStats[a.id]?.consumed || 0;
+          const consB = memberStats[b.id]?.consumed || 0;
+          if (consB !== consA) return consB - consA;
+          return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+        });
+
+        return {
+          stats: memberStats,
+          rankedMembers: rankedList,
+          transfers: transferList,
+          summary: {
+            totalLunch,
+            totalParty,
+            totalOther,
+            totalAll: totalLunch + totalParty + totalOther,
+            totalUnpaid
+          }
+        };
+      }, [members, meals, settlements]);
+
+      const openQRModal = (receiver, amount, label, addInfo) => {
+        const hasBankInfo = Boolean(receiver?.bankId && receiver?.accountNo);
+        const hasUploadedQR = Boolean(receiver?.qrImage);
+
+        if (!receiver || (!hasBankInfo && !hasUploadedQR)) {
+          alert(`${receiver?.name || 'Người nhận'} chưa cập nhật thông tin ngân hàng hoặc ảnh QR ở tab Thành viên!`);
           return;
         }
         setActiveQR({
@@ -541,7 +914,176 @@
       const handleMarkPaid = async (fromId, toId, amount) => {
         const fromName = stats[fromId]?.name || 'Thành viên';
         const toName = stats[toId]?.name || 'Thành viên';
-        if (!confirm(`Xác nhận ${fromName} đã chuyển ${formatVND(amount)} cho ${toName}?`)) return;  const newId = makeUniqueId('set'); const newRecord = { id: newId, _fbKey: newId, createdAt: Date.now(), date: new Date().toISOString().split('T')[0], fromId, toId, amount: Math.round(amount) };  setSettlements(prev => { const next = [newRecord, ...prev]; saveStorage('trumgroup_settlements', next); return next; }); await putItemToCloud('settlements', newId, newRecord); };  const handleDeleteSettlement = async (record) => { if (!confirm('Xóa lịch sử thanh toán này (nợ sẽ được tính lại)?')) return; const keyToDelete = record._fbKey \vert{}\vert{} record.id; setSettlements(prev => { const next = prev.filter(x => x.id !== record.id); saveStorage('trumgroup_settlements', next); return next; }); await deleteItemFromCloud('settlements', keyToDelete); };  const handleSaveMeal = async () => { const billNum = parseBillInput(mealForm.totalBill); if (!mealForm.title.trim()) return alert('Nhập tên quán hoặc nội dung bữa ăn!'); if (!billNum \vert{}\vert{} billNum <= 0) return alert('Nhập tổng tiền Bill lớn hơn 0!'); if (!mealForm.payerId) return alert('Chọn người ứng tiền (chủ chi)!'); if (mealForm.participants.length === 0) return alert('Chọn ít nhất 1 người tham gia!');  const wasEditing = Boolean(editingMealId); let targetKey; let recordToSave;  if (editingMealId) { const existing = meals.find(m => m.id === editingMealId); targetKey = existing?._fbKey \vert{}\vert{} editingMealId; recordToSave = { ...mealForm, totalBill: billNum, id: editingMealId, _fbKey: targetKey, createdAt: existing?.createdAt \vert{}\vert{} Date.now() }; setEditingMealId(null); setMeals(prev => { const next = prev.map(m => m.id === editingMealId ? recordToSave : m); saveStorage('trumgroup_meals', next); return next; }); } else { const newId = makeUniqueId('meal'); targetKey = newId; recordToSave = { ...mealForm, totalBill: billNum, id: newId, _fbKey: newId, createdAt: Date.now() }; setMeals(prev => { const next = [recordToSave, ...prev]; saveStorage('trumgroup_meals', next); return next; }); }  const ok = await putItemToCloud('meals', targetKey, recordToSave); if (ok) alert(wasEditing ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!'); resetMealForm(); };  const handleDeleteMeal = async (meal) => { if (!confirm('Xóa bữa ăn này?')) return; const keyToDelete = meal._fbKey \vert{}\vert{} meal.id; setMeals(prev => { const next = prev.filter(item => item.id !== meal.id); saveStorage('trumgroup_meals', next); return next; }); await deleteItemFromCloud('meals', keyToDelete); };  const handleQRUpload = async (e) => { if (!isAdmin) return; const file = e.target.files?.[0]; if (!file) return; if (!file.type.startsWith('image/')) { alert('Vui lòng chọn file ảnh (JPG, PNG, WEBP...)!'); return; } try { const compressedDataUrl = await compressImageFile(file, 500, 0.8); setMemberForm(prev => ({ ...prev, qrImage: compressedDataUrl })); } catch (err) { alert('Không thể xử lý ảnh QR: ' + err.message); } };  const resetMemberForm = () => { setMemberForm({ name: '', bankId: '', accountNo: '', accountName: '', qrImage: '' }); if (qrFileInputRef.current) qrFileInputRef.current.value = ''; };  const handleSaveMember = async () => { if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền chỉnh sửa.'); if (!memberForm.name.trim()) return alert('Nhập họ tên / biệt danh thành viên!'); const cleanBank = memberForm.bankId.trim().toUpperCase(); const cleanAcc = memberForm.accountNo.trim(); const cleanAccName = (memberForm.accountName.trim() \vert{}\vert{} memberForm.name.trim()).toUpperCase();  const wasEditing = Boolean(editingMemberId); let targetKey; let recordToSave;  if (editingMemberId) { const existing = members.find(m => m.id === editingMemberId); targetKey = existing?._fbKey \vert{}\vert{} editingMemberId; recordToSave = { ...existing, id: editingMemberId, _fbKey: targetKey, name: memberForm.name.trim(), bankId: cleanBank, accountNo: cleanAcc, accountName: cleanAccName, qrImage: memberForm.qrImage \vert{}\vert{} '' }; setEditingMemberId(null); setMembers(prev => { const next = prev.map(m => m.id === editingMemberId ? recordToSave : m); saveStorage('trumgroup_members', next); return next; }); } else { const newId = makeUniqueId('m'); targetKey = newId; recordToSave = { id: newId, _fbKey: newId, name: memberForm.name.trim(), bankId: cleanBank, accountNo: cleanAcc, accountName: cleanAccName, qrImage: memberForm.qrImage \vert{}\vert{} '' }; setMembers(prev => { const next = [...prev, recordToSave]; saveStorage('trumgroup_members', next); return next; }); }  const ok = await putItemToCloud('members', targetKey, recordToSave); if (ok) alert(wasEditing ? 'Đã cập nhật thông tin thành viên!' : 'Đã thêm thành viên mới!'); resetMemberForm(); };  const handleDeleteMember = async (m) => { if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền xóa.'); if (!confirm(`Xóa thành viên ${m.name}?`)) return;
+        if (!confirm(`Xác nhận ${fromName} đã chuyển ${formatVND(amount)} cho ${toName}?`)) return;
+
+        const newId = makeUniqueId('set');
+        const newRecord = {
+          id: newId,
+          _fbKey: newId,
+          createdAt: Date.now(),
+          date: new Date().toISOString().split('T')[0],
+          fromId,
+          toId,
+          amount: Math.round(amount)
+        };
+
+        setSettlements(prev => {
+          const next = [newRecord, ...prev];
+          saveStorage('trumgroup_settlements', next);
+          return next;
+        });
+        await putItemToCloud('settlements', newId, newRecord);
+      };
+
+      const handleDeleteSettlement = async (record) => {
+        if (!confirm('Xóa lịch sử thanh toán này (nợ sẽ được tính lại)?')) return;
+        const keyToDelete = record._fbKey || record.id;
+        setSettlements(prev => {
+          const next = prev.filter(x => x.id !== record.id);
+          saveStorage('trumgroup_settlements', next);
+          return next;
+        });
+        await deleteItemFromCloud('settlements', keyToDelete);
+      };
+
+      const handleSaveMeal = async () => {
+        const billNum = parseBillInput(mealForm.totalBill);
+        if (!mealForm.title.trim()) return alert('Nhập tên quán hoặc nội dung bữa ăn!');
+        if (!billNum || billNum <= 0) return alert('Nhập tổng tiền Bill lớn hơn 0!');
+        if (!mealForm.payerId) return alert('Chọn người ứng tiền (chủ chi)!');
+        if (mealForm.participants.length === 0) return alert('Chọn ít nhất 1 người tham gia!');
+
+        const wasEditing = Boolean(editingMealId);
+        let targetKey;
+        let recordToSave;
+
+        if (editingMealId) {
+          const existing = meals.find(m => m.id === editingMealId);
+          targetKey = existing?._fbKey || editingMealId;
+          recordToSave = {
+            ...mealForm,
+            totalBill: billNum,
+            id: editingMealId,
+            _fbKey: targetKey,
+            createdAt: existing?.createdAt || Date.now()
+          };
+          setEditingMealId(null);
+          setMeals(prev => {
+            const next = prev.map(m => m.id === editingMealId ? recordToSave : m);
+            saveStorage('trumgroup_meals', next);
+            return next;
+          });
+        } else {
+          const newId = makeUniqueId('meal');
+          targetKey = newId;
+          recordToSave = {
+            ...mealForm,
+            totalBill: billNum,
+            id: newId,
+            _fbKey: newId,
+            createdAt: Date.now()
+          };
+          setMeals(prev => {
+            const next = [recordToSave, ...prev];
+            saveStorage('trumgroup_meals', next);
+            return next;
+          });
+        }
+
+        const ok = await putItemToCloud('meals', targetKey, recordToSave);
+        if (ok) alert(wasEditing ? 'Đã cập nhật bữa ăn!' : 'Đã lưu và đồng bộ bữa ăn xong!');
+        resetMealForm();
+      };
+
+      const handleDeleteMeal = async (meal) => {
+        if (!confirm('Xóa bữa ăn này?')) return;
+        const keyToDelete = meal._fbKey || meal.id;
+        setMeals(prev => {
+          const next = prev.filter(item => item.id !== meal.id);
+          saveStorage('trumgroup_meals', next);
+          return next;
+        });
+        await deleteItemFromCloud('meals', keyToDelete);
+      };
+
+      const handleQRUpload = async (e) => {
+        if (!isAdmin) return;
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+          alert('Vui lòng chọn file ảnh (JPG, PNG, WEBP...)!');
+          return;
+        }
+        try {
+          const compressedDataUrl = await compressImageFile(file, 500, 0.8);
+          setMemberForm(prev => ({ ...prev, qrImage: compressedDataUrl }));
+        } catch (err) {
+          alert('Không thể xử lý ảnh QR: ' + err.message);
+        }
+      };
+
+      const resetMemberForm = () => {
+        setMemberForm({ name: '', bankId: '', accountNo: '', accountName: '', qrImage: '' });
+        if (qrFileInputRef.current) qrFileInputRef.current.value = '';
+      };
+
+      const handleSaveMember = async () => {
+        if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền chỉnh sửa.');
+        if (!memberForm.name.trim()) return alert('Nhập họ tên / biệt danh thành viên!');
+        const cleanBank = memberForm.bankId.trim().toUpperCase();
+        const cleanAcc = memberForm.accountNo.trim();
+        const cleanAccName = (memberForm.accountName.trim() || memberForm.name.trim()).toUpperCase();
+
+        const wasEditing = Boolean(editingMemberId);
+        let targetKey;
+        let recordToSave;
+
+        if (editingMemberId) {
+          const existing = members.find(m => m.id === editingMemberId);
+          targetKey = existing?._fbKey || editingMemberId;
+          recordToSave = {
+            ...existing,
+            id: editingMemberId,
+            _fbKey: targetKey,
+            name: memberForm.name.trim(),
+            bankId: cleanBank,
+            accountNo: cleanAcc,
+            accountName: cleanAccName,
+            qrImage: memberForm.qrImage || ''
+          };
+          setEditingMemberId(null);
+          setMembers(prev => {
+            const next = prev.map(m => m.id === editingMemberId ? recordToSave : m);
+            saveStorage('trumgroup_members', next);
+            return next;
+          });
+        } else {
+          const newId = makeUniqueId('m');
+          targetKey = newId;
+          recordToSave = {
+            id: newId,
+            _fbKey: newId,
+            name: memberForm.name.trim(),
+            bankId: cleanBank,
+            accountNo: cleanAcc,
+            accountName: cleanAccName,
+            qrImage: memberForm.qrImage || ''
+          };
+          setMembers(prev => {
+            const next = [...prev, recordToSave];
+            saveStorage('trumgroup_members', next);
+            return next;
+          });
+        }
+
+        const ok = await putItemToCloud('members', targetKey, recordToSave);
+        if (ok) alert(wasEditing ? 'Đã cập nhật thông tin thành viên!' : 'Đã thêm thành viên mới!');
+        resetMemberForm();
+      };
+
+      const handleDeleteMember = async (m) => {
+        if (!isAdmin) return alert('Tab Thành viên đang bị khóa! Chỉ Admin mới có quyền xóa.');
+        if (!confirm(`Xóa thành viên ${m.name}?`)) return;
         const keyToDelete = m._fbKey || m.id;
         setMembers(prev => {
           const next = prev.filter(item => item.id !== m.id);
@@ -802,7 +1344,24 @@
                           const debtor = stats[tr.fromId];
                           const creditor = stats[tr.toId];
                           return (
-                            <tr key={`${tr.fromId}-${tr.toId}-${idx}`} className="hover:bg-slate-50"> <td className="py-3 px-2 sm:px-3 font-bold text-rose-700 break-words">{debtor?.name}</td> <td className="py-3 px-2 sm:px-3 font-bold text-emerald-900 break-words"> <div>{creditor?.name}</div> {creditor?.bankId && creditor?.accountNo && ( <div className="text-[11px] font-normal text-slate-500 mt-0.5 break-all"> ({creditor.bankId} - {creditor.accountNo}) </div> )} </td> <td className="py-3 px-2 sm:px-3 font-extrabold text-sm sm:text-base text-rose-600 whitespace-nowrap">{formatVND(tr.amount)}</td> <td className="py-3 px-2 sm:px-3 text-center"> <button onClick={() => openQRModal( creditor, tr.amount, `${debtor?.name} trả tiền ăn cho ${creditor?.name}`, `TrumGroup ${debtor?.name || ''}`
+                            <tr key={`${tr.fromId}-${tr.toId}-${idx}`} className="hover:bg-slate-50">
+                              <td className="py-3 px-2 sm:px-3 font-bold text-rose-700 break-words">{debtor?.name}</td>
+                              <td className="py-3 px-2 sm:px-3 font-bold text-emerald-900 break-words">
+                                <div>{creditor?.name}</div>
+                                {creditor?.bankId && creditor?.accountNo && (
+                                  <div className="text-[11px] font-normal text-slate-500 mt-0.5 break-all">
+                                    ({creditor.bankId} - {creditor.accountNo})
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-2 sm:px-3 font-extrabold text-sm sm:text-base text-rose-600 whitespace-nowrap">{formatVND(tr.amount)}</td>
+                              <td className="py-3 px-2 sm:px-3 text-center">
+                                <button
+                                  onClick={() => openQRModal(
+                                    creditor,
+                                    tr.amount,
+                                    `${debtor?.name} trả tiền ăn cho ${creditor?.name}`,
+                                    `TrumGroup ${debtor?.name || ''}`
                                   )}
                                   className="px-4 sm:px-6 py-2.5 sm:py-3 bg-emerald-900 hover:bg-emerald-950 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md transition-all active:scale-95 whitespace-nowrap"
                                 >
@@ -1198,7 +1757,47 @@
                     </div>
                     <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-900/10">
                       <span className="text-xs text-slate-500 font-semibold">Nợ chưa tất toán</span>
-                      <div className={`text-xl font-extrabold mt-1 ${summary.totalUnpaid > 0 ? 'text-rose-600' : 'text-emerald-700'}`}> {formatVND(summary.totalUnpaid)} </div> </div> </div>  {/* BẢNG VÀNG VINH DANH & TỔNG HỢP CÔNG NỢ THÀNH VIÊN */} <div className="bg-white rounded-2xl p-5 shadow-sm border border-amber-300/60 overflow-x-auto"> <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4"> <div className="flex items-center gap-2"> <span className="text-xl">🏆</span> <h2 className="text-lg font-extrabold text-amber-900">Bảng Vàng Vinh Danh & Tổng Hợp Công Nợ</h2> </div> <span className="text-xs text-amber-700/90 font-medium italic"> * Xếp hạng theo tổng tiền Đã ứng (Trả Bill) từ cao xuống thấp </span> </div> <table className="w-full text-left text-sm whitespace-nowrap"> <thead className="text-xs text-amber-900/70 uppercase bg-amber-50/70 border-b border-amber-200/70"> <tr> <th className="py-2.5 px-3 text-center w-16">Hạng</th> <th className="py-2.5 px-3">Thành viên</th> <th className="py-2.5 px-3">Đã ứng (Trả Bill)</th> <th className="py-2.5 px-3">Tiền ăn thực tế</th> <th className="py-2.5 px-3">Đã trả / Đã thu nợ</th> <th className="py-2.5 px-3">Trạng thái công nợ</th> </tr> </thead> <tbody className="divide-y divide-slate-100"> {rankedMembers.length === 0 ? ( <tr><td colSpan="6" className="text-center py-6 text-slate-400">Chưa có thành viên nào.</td></tr> ) : rankedMembers.map((m, idx) => { const st = stats[m.id] \vert{}\vert{} { paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0 }; const hasPaid = st.paidOut > 0; const rankBadge = hasPaid && idx === 0 ? '🥇' : hasPaid && idx === 1 ? '🥈' : hasPaid && idx === 2 ? '🥉' : `#${idx + 1}`;
+                      <div className={`text-xl font-extrabold mt-1 ${summary.totalUnpaid > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                        {formatVND(summary.totalUnpaid)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* BẢNG VÀNG VINH DANH & TỔNG HỢP CÔNG NỢ THÀNH VIÊN */}
+                  <div className="bg-white rounded-2xl p-5 shadow-sm border border-amber-300/60 overflow-x-auto">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xl">🏆</span>
+                        <h2 className="text-lg font-extrabold text-amber-900">Bảng Vàng Vinh Danh & Tổng Hợp Công Nợ</h2>
+                      </div>
+                      <span className="text-xs text-amber-700/90 font-medium italic">
+                        * Xếp hạng theo tổng tiền Đã ứng (Trả Bill) từ cao xuống thấp
+                      </span>
+                    </div>
+                    <table className="w-full text-left text-sm whitespace-nowrap">
+                      <thead className="text-xs text-amber-900/70 uppercase bg-amber-50/70 border-b border-amber-200/70">
+                        <tr>
+                          <th className="py-2.5 px-3 text-center w-16">Hạng</th>
+                          <th className="py-2.5 px-3">Thành viên</th>
+                          <th className="py-2.5 px-3">Đã ứng (Trả Bill)</th>
+                          <th className="py-2.5 px-3">Tiền ăn thực tế</th>
+                          <th className="py-2.5 px-3">Đã trả / Đã thu nợ</th>
+                          <th className="py-2.5 px-3">Trạng thái công nợ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {rankedMembers.length === 0 ? (
+                          <tr><td colSpan="6" className="text-center py-6 text-slate-400">Chưa có thành viên nào.</td></tr>
+                        ) : rankedMembers.map((m, idx) => {
+                          const st = stats[m.id] || { paidOut: 0, consumed: 0, settledOut: 0, settledIn: 0, net: 0 };
+                          const hasPaid = st.paidOut > 0;
+                          const rankBadge = hasPaid && idx === 0
+                            ? '🥇'
+                            : hasPaid && idx === 1
+                              ? '🥈'
+                              : hasPaid && idx === 2
+                                ? '🥉'
+                                : `#${idx + 1}`;
                           const rowHighlight = hasPaid && idx === 0
                             ? 'bg-amber-50/70 hover:bg-amber-50'
                             : hasPaid && idx === 1
@@ -1222,11 +1821,280 @@
                                   </span>
                                 )}
                               </td>
-                              <td className={`py-3 px-3 ${hasPaid ? 'font-extrabold text-emerald-800' : 'font-medium text-slate-400'}`}> {formatVND(st.paidOut)} </td> <td className="py-3 px-3 font-medium text-slate-700">{formatVND(st.consumed)}</td> <td className="py-3 px-3 text-xs text-slate-500"> Trả: <strong>{formatVND(st.settledOut)}</strong> • Thu: <strong>{formatVND(st.settledIn)}</strong> </td> <td className="py-3 px-3 font-bold"> {st.net > 0 && <span className="text-emerald-700">Được nhận lại +{formatVND(st.net)}</span>} {st.net < 0 && <span className="text-rose-600">Cần đóng thêm -{formatVND(Math.abs(st.net))}</span>} {st.net === 0 && <span className="text-slate-400 font-semibold">Đã hết nợ (0đ)</span>} </td> </tr> ); })} </tbody> </table> </div>  <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-900/10 overflow-x-auto"> <h3 className="text-base font-bold mb-3 text-emerald-950">Lịch Sử Đã Thanh Toán Công Nợ ({settlements.length})</h3> <table className="w-full text-left text-sm whitespace-nowrap"> <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-200"> <tr> <th className="py-2.5 px-3">Ngày ghi nhận</th> <th className="py-2.5 px-3">Người chuyển</th> <th className="py-2.5 px-3">Người nhận</th> <th className="py-2.5 px-3">Số tiền</th> <th className="py-2.5 px-3 text-center">Hoàn tác</th> </tr> </thead> <tbody className="divide-y divide-slate-100"> {settlements.length === 0 ? ( <tr><td colSpan="5" className="text-center py-6 text-slate-400">Chưa có giao dịch thanh toán nợ nào.</td></tr> ) : settlements.map(s => ( <tr key={s.id} className="hover:bg-slate-50"> <td className="py-3 px-3 text-slate-600">{s.date}</td> <td className="py-3 px-3 font-bold text-slate-900">{members.find(m => m.id === s.fromId)?.name \vert{}\vert{} 'Đã xóa'}</td> <td className="py-3 px-3 font-bold text-emerald-800">{members.find(m => m.id === s.toId)?.name \vert{}\vert{} 'Đã xóa'}</td> <td className="py-3 px-3 font-bold text-emerald-700">{formatVND(s.amount)}</td> <td className="py-3 px-3 text-center"> <button onClick={() => handleDeleteSettlement(s)} className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold" > Xóa </button> </td> </tr> ))} </tbody> </table> </div> </div> )}  {/* TAB 4: THÀNH VIÊN (KHÓA CHỈNH SỬA — CHỈ ADMIN ĐƯỢC SỬA) */} {activeTab === 'thanhvien' && ( <div className="space-y-6"> {!isAdmin ? ( <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"> <div className="flex items-start gap-3"> <div className="text-2xl leading-none mt-0.5">🔒</div> <div> <h3 className="text-sm font-extrabold uppercase tracking-wide text-amber-300"> Tab Thành Viên & Ngân Hàng Đang Được Khóa </h3> <p className="text-xs text-slate-300 mt-0.5"> Chế độ chỉ xem nhằm tránh thay đổi nhầm số tài khoản và ảnh QR. Chỉ Admin (người quản lý quỹ) mới mở khóa chỉnh sửa được. </p> </div> </div> <button disabled={syncStatus === 'loading'} onClick={() => openAdminModal(adminHash ? 'unlock' : 'setup')} className="px-4 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold whitespace-nowrap shadow shrink-0" > {syncStatus === 'loading' ? '⏳ Đang tải...' : adminHash ? '🔑 Mở khóa Admin' : '🔐 Tạo mật khẩu Admin'} </button> </div> ) : ( <div className="bg-emerald-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"> <div className="flex items-center gap-3"> <div className="text-2xl leading-none">🔓</div> <div> <h3 className="text-sm font-extrabold uppercase tracking-wide text-emerald-200"> Đã Mở Khóa Quyền Admin </h3> <p className="text-xs text-emerald-100/80 mt-0.5"> Bạn có thể thêm, sửa, xóa thành viên, số tài khoản và ảnh QR. Nhớ bấm "Khóa lại" sau khi xong. </p> </div> </div> <div className="flex items-center gap-2 shrink-0"> <button onClick={() => openAdminModal('change')} className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 border border-emerald-600 text-white rounded-xl text-xs font-bold" > 🔑 Đổi mật khẩu </button> <button onClick={handleLockAdmin} className="px-3.5 py-1.5 bg-white hover:bg-slate-100 text-emerald-950 rounded-xl text-xs font-bold shadow" > 🔒 Khóa lại </button> </div> </div> )}  {isAdmin && ( <div className="bg-white p-5 rounded-2xl shadow-sm border border-emerald-900/10 space-y-4"> <div className="flex justify-between items-center"> <h3 className="text-base font-bold text-emerald-900"> {editingMemberId ? '✏️ Chỉnh Sửa Thông Tin Thành Viên' : '+ Thêm Thành Viên Trùm Group'} </h3> {editingMemberId && ( <button onClick={() => { setEditingMemberId(null); resetMemberForm(); }} className="text-xs text-rose-600 font-bold underline" > Hủy sửa </button> )} </div>  <div className="grid grid-cols-1 md:grid-cols-4 gap-3"> <div> <label className="text-xs font-semibold text-slate-500 block mb-1">Họ tên / Biệt danh *</label> <input type="text" placeholder="VD: Minh Béo" value={memberForm.name} onChange={e => setMemberForm({ ...memberForm, name: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm" /> </div> <div> <label className="text-xs font-semibold text-slate-500 block mb-1">Ngân hàng (VCB, TCB, MB...)</label> <input type="text" placeholder="VCB" value={memberForm.bankId} onChange={e => setMemberForm({ ...memberForm, bankId: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase" /> </div> <div> <label className="text-xs font-semibold text-slate-500 block mb-1">Số tài khoản (STK)</label> <input type="text" placeholder="0123456789" value={memberForm.accountNo} onChange={e => setMemberForm({ ...memberForm, accountNo: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold" /> </div> <div> <label className="text-xs font-semibold text-slate-500 block mb-1">Tên chủ TK (Không dấu)</label> <input type="text" placeholder="NGUYEN VAN A" value={memberForm.accountName} onChange={e => setMemberForm({ ...memberForm, accountName: e.target.value })} className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase" /> </div> </div>  <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"> <div className="space-y-1.5"> <label className="text-xs font-bold text-slate-700 block"> 📷 Ảnh QR chuyển khoản (Tùy chọn — Ngân hàng, MoMo, ZaloPay...) </label> <p className="text-[11px] text-slate-500"> Ảnh được tự động nén gọn và đồng bộ lên Google Firebase để cả nhóm mở ra quét trực tiếp. </p> <input ref={qrFileInputRef} type="file" accept="image/*" onChange={handleQRUpload} className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-100 file:text-emerald-900 hover:file:bg-emerald-200 cursor-pointer pt-1" /> </div>  {memberForm.qrImage && ( <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-slate-200 shadow-sm shrink-0"> <img src={memberForm.qrImage} alt="Xem trước QR" className="w-16 h-16 object-contain rounded-lg border border-slate-100" /> <div className="space-y-1"> <span className="text-[11px] font-bold text-emerald-700 block">✓ Đã chọn ảnh</span> <button type="button" onClick={() => { setMemberForm(prev => ({ ...prev, qrImage: '' })); if (qrFileInputRef.current) qrFileInputRef.current.value = ''; }} className="text-[11px] text-rose-600 font-bold hover:underline" > Xóa ảnh này </button> </div> </div> )} </div>  <button onClick={handleSaveMember} className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow" > {editingMemberId ? 'Cập Nhật Thông Tin' : 'Thêm Thành Viên Vào Nhóm'} </button> </div> )}  <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-900/10 overflow-x-auto"> <h3 className="text-base font-bold mb-3 text-emerald-950">Danh Sách Thành Viên Trùm Group ({members.length})</h3> <table className="w-full text-left text-sm whitespace-nowrap"> <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-200"> <tr> <th className="py-2.5 px-3">Họ tên / Biệt danh</th> <th className="py-2.5 px-3">Ngân hàng & STK</th> <th className="py-2.5 px-3">Chủ tài khoản</th> <th className="py-2.5 px-3 text-center">Ảnh QR</th> <th className="py-2.5 px-3 text-center">Thao tác</th> </tr> </thead> <tbody className="divide-y divide-slate-100"> {members.length === 0 ? ( <tr> <td colSpan="5" className="text-center py-6 text-slate-400"> {isAdmin ? 'Chưa có thành viên nào. Hãy thêm ở khung bên trên!' : 'Chưa có thành viên nào. Vui lòng liên hệ Admin để cập nhật danh sách.'} </td> </tr> ) : members.map(m => { const canShowQR = Boolean(m.qrImage \vert{}\vert{} (m.bankId && m.accountNo)); return ( <tr key={m.id} className="hover:bg-slate-50"> <td className="py-3 px-3 font-bold text-slate-900">{m.name}</td> <td className="py-3 px-3 text-xs font-semibold text-slate-700"> {m.bankId && m.accountNo ? `${m.bankId} - ${m.accountNo}` : <span className="text-slate-400 italic">Chưa cập nhật</span>} </td> <td className="py-3 px-3 text-xs text-slate-600">{m.accountName \vert{}\vert{} '-'}</td> <td className="py-3 px-3 text-center"> {m.qrImage ? ( <button type="button" onClick={() => openQRModal(m, 0, `Mã QR của ${m.name}`, 'TrumGroup')}
+                              <td className={`py-3 px-3 ${hasPaid ? 'font-extrabold text-emerald-800' : 'font-medium text-slate-400'}`}>
+                                {formatVND(st.paidOut)}
+                              </td>
+                              <td className="py-3 px-3 font-medium text-slate-700">{formatVND(st.consumed)}</td>
+                              <td className="py-3 px-3 text-xs text-slate-500">
+                                Trả: <strong>{formatVND(st.settledOut)}</strong> • Thu: <strong>{formatVND(st.settledIn)}</strong>
+                              </td>
+                              <td className="py-3 px-3 font-bold">
+                                {st.net > 0 && <span className="text-emerald-700">Được nhận lại +{formatVND(st.net)}</span>}
+                                {st.net < 0 && <span className="text-rose-600">Cần đóng thêm -{formatVND(Math.abs(st.net))}</span>}
+                                {st.net === 0 && <span className="text-slate-400 font-semibold">Đã hết nợ (0đ)</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-900/10 overflow-x-auto">
+                    <h3 className="text-base font-bold mb-3 text-emerald-950">Lịch Sử Đã Thanh Toán Công Nợ ({settlements.length})</h3>
+                    <table className="w-full text-left text-sm whitespace-nowrap">
+                      <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3">Ngày ghi nhận</th>
+                          <th className="py-2.5 px-3">Người chuyển</th>
+                          <th className="py-2.5 px-3">Người nhận</th>
+                          <th className="py-2.5 px-3">Số tiền</th>
+                          <th className="py-2.5 px-3 text-center">Hoàn tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {settlements.length === 0 ? (
+                          <tr><td colSpan="5" className="text-center py-6 text-slate-400">Chưa có giao dịch thanh toán nợ nào.</td></tr>
+                        ) : settlements.map(s => (
+                          <tr key={s.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-3 text-slate-600">{s.date}</td>
+                            <td className="py-3 px-3 font-bold text-slate-900">{members.find(m => m.id === s.fromId)?.name || 'Đã xóa'}</td>
+                            <td className="py-3 px-3 font-bold text-emerald-800">{members.find(m => m.id === s.toId)?.name || 'Đã xóa'}</td>
+                            <td className="py-3 px-3 font-bold text-emerald-700">{formatVND(s.amount)}</td>
+                            <td className="py-3 px-3 text-center">
+                              <button
+                                onClick={() => handleDeleteSettlement(s)}
+                                className="px-2.5 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-xs font-bold"
+                              >
+                                Xóa
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: THÀNH VIÊN (KHÓA CHỈNH SỬA — CHỈ ADMIN ĐƯỢC SỬA) */}
+              {activeTab === 'thanhvien' && (
+                <div className="space-y-6">
+                  {!isAdmin ? (
+                    <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="text-2xl leading-none mt-0.5">🔒</div>
+                        <div>
+                          <h3 className="text-sm font-extrabold uppercase tracking-wide text-amber-300">
+                            Tab Thành Viên & Ngân Hàng Đang Được Khóa
+                          </h3>
+                          <p className="text-xs text-slate-300 mt-0.5">
+                            Chế độ chỉ xem nhằm tránh thay đổi nhầm số tài khoản và ảnh QR. Chỉ Admin (người quản lý quỹ) mới mở khóa chỉnh sửa được.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        disabled={syncStatus === 'loading'}
+                        onClick={() => openAdminModal(adminHash ? 'unlock' : 'setup')}
+                        className="px-4 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold whitespace-nowrap shadow shrink-0"
+                      >
+                        {syncStatus === 'loading'
+                          ? '⏳ Đang tải...'
+                          : adminHash
+                            ? '🔑 Mở khóa Admin'
+                            : '🔐 Tạo mật khẩu Admin'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="bg-emerald-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="text-2xl leading-none">🔓</div>
+                        <div>
+                          <h3 className="text-sm font-extrabold uppercase tracking-wide text-emerald-200">
+                            Đã Mở Khóa Quyền Admin
+                          </h3>
+                          <p className="text-xs text-emerald-100/80 mt-0.5">
+                            Bạn có thể thêm, sửa, xóa thành viên, số tài khoản và ảnh QR. Nhớ bấm "Khóa lại" sau khi xong.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => openAdminModal('change')}
+                          className="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 border border-emerald-600 text-white rounded-xl text-xs font-bold"
+                        >
+                          🔑 Đổi mật khẩu
+                        </button>
+                        <button
+                          onClick={handleLockAdmin}
+                          className="px-3.5 py-1.5 bg-white hover:bg-slate-100 text-emerald-950 rounded-xl text-xs font-bold shadow"
+                        >
+                          🔒 Khóa lại
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isAdmin && (
+                    <div className="bg-white p-5 rounded-2xl shadow-sm border border-emerald-900/10 space-y-4">
+                      <div className="flex justify-between items-center">
+                        <h3 className="text-base font-bold text-emerald-900">
+                          {editingMemberId ? '✏️ Chỉnh Sửa Thông Tin Thành Viên' : '+ Thêm Thành Viên Trùm Group'}
+                        </h3>
+                        {editingMemberId && (
+                          <button
+                            onClick={() => {
+                              setEditingMemberId(null);
+                              resetMemberForm();
+                            }}
+                            className="text-xs text-rose-600 font-bold underline"
+                          >
+                            Hủy sửa
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-500 block mb-1">Họ tên / Biệt danh *</label>
+                          <input
+                            type="text"
+                            placeholder="VD: Minh Béo"
+                            value={memberForm.name}
+                            onChange={e => setMemberForm({ ...memberForm, name: e.target.value })}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-500 block mb-1">Ngân hàng (VCB, TCB, MB...)</label>
+                          <input
+                            type="text"
+                            placeholder="VCB"
+                            value={memberForm.bankId}
+                            onChange={e => setMemberForm({ ...memberForm, bankId: e.target.value })}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-500 block mb-1">Số tài khoản (STK)</label>
+                          <input
+                            type="text"
+                            placeholder="0123456789"
+                            value={memberForm.accountNo}
+                            onChange={e => setMemberForm({ ...memberForm, accountNo: e.target.value })}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-500 block mb-1">Tên chủ TK (Không dấu)</label>
+                          <input
+                            type="text"
+                            placeholder="NGUYEN VAN A"
+                            value={memberForm.accountName}
+                            onChange={e => setMemberForm({ ...memberForm, accountName: e.target.value })}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm uppercase"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-700 block">
+                            📷 Ảnh QR chuyển khoản (Tùy chọn — Ngân hàng, MoMo, ZaloPay...)
+                          </label>
+                          <p className="text-[11px] text-slate-500">
+                            Ảnh được tự động nén gọn và đồng bộ lên Google Firebase để cả nhóm mở ra quét trực tiếp.
+                          </p>
+                          <input
+                            ref={qrFileInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={handleQRUpload}
+                            className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-100 file:text-emerald-900 hover:file:bg-emerald-200 cursor-pointer pt-1"
+                          />
+                        </div>
+
+                        {memberForm.qrImage && (
+                          <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-slate-200 shadow-sm shrink-0">
+                            <img
+                              src={memberForm.qrImage}
+                              alt="Xem trước QR"
+                              className="w-16 h-16 object-contain rounded-lg border border-slate-100"
+                            />
+                            <div className="space-y-1">
+                              <span className="text-[11px] font-bold text-emerald-700 block">✓ Đã chọn ảnh</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMemberForm(prev => ({ ...prev, qrImage: '' }));
+                                  if (qrFileInputRef.current) qrFileInputRef.current.value = '';
+                                }}
+                                className="text-[11px] text-rose-600 font-bold hover:underline"
+                              >
+                                Xóa ảnh này
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        onClick={handleSaveMember}
+                        className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow"
+                      >
+                        {editingMemberId ? 'Cập Nhật Thông Tin' : 'Thêm Thành Viên Vào Nhóm'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-900/10 overflow-x-auto">
+                    <h3 className="text-base font-bold mb-3 text-emerald-950">Danh Sách Thành Viên Trùm Group ({members.length})</h3>
+                    <table className="w-full text-left text-sm whitespace-nowrap">
+                      <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3">Họ tên / Biệt danh</th>
+                          <th className="py-2.5 px-3">Ngân hàng & STK</th>
+                          <th className="py-2.5 px-3">Chủ tài khoản</th>
+                          <th className="py-2.5 px-3 text-center">Ảnh QR</th>
+                          <th className="py-2.5 px-3 text-center">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {members.length === 0 ? (
+                          <tr>
+                            <td colSpan="5" className="text-center py-6 text-slate-400">
+                              {isAdmin
+                                ? 'Chưa có thành viên nào. Hãy thêm ở khung bên trên!'
+                                : 'Chưa có thành viên nào. Vui lòng liên hệ Admin để cập nhật danh sách.'}
+                            </td>
+                          </tr>
+                        ) : members.map(m => {
+                          const canShowQR = Boolean(m.qrImage || (m.bankId && m.accountNo));
+                          return (
+                            <tr key={m.id} className="hover:bg-slate-50">
+                              <td className="py-3 px-3 font-bold text-slate-900">{m.name}</td>
+                              <td className="py-3 px-3 text-xs font-semibold text-slate-700">
+                                {m.bankId && m.accountNo ? `${m.bankId} - ${m.accountNo}` : <span className="text-slate-400 italic">Chưa cập nhật</span>}
+                              </td>
+                              <td className="py-3 px-3 text-xs text-slate-600">{m.accountName || '-'}</td>
+                              <td className="py-3 px-3 text-center">
+                                {m.qrImage ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openQRModal(m, 0, `Mã QR của ${m.name}`, 'TrumGroup')}
                                     className="inline-block border border-emerald-200 rounded-lg p-0.5 bg-white hover:ring-2 hover:ring-emerald-400 transition-all"
                                     title="Bấm để phóng to ảnh QR"
                                   >
-                                    <img src={m.qrImage} alt={`QR ${m.name}`} className="w-9 h-9 object-contain rounded" /> </button> ) : ( <span className="text-[11px] text-slate-400 italic">Chưa up</span> )} </td> <td className="py-3 px-3 text-center space-x-1"> {canShowQR ? ( <button onClick={() => openQRModal(m, 0, `Mã QR của ${m.name}`, 'TrumGroup')}
+                                    <img src={m.qrImage} alt={`QR ${m.name}`} className="w-9 h-9 object-contain rounded" />
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400 italic">Chưa up</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 text-center space-x-1">
+                                {canShowQR ? (
+                                  <button
+                                    onClick={() => openQRModal(m, 0, `Mã QR của ${m.name}`, 'TrumGroup')}
                                     className="px-2.5 py-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded text-xs font-bold"
                                   >
                                     QR
@@ -1278,7 +2146,8 @@
             <div
               style={{
                 position: 'fixed',
-                left: `${billHoverPopup.left}px`, top: `${billHoverPopup.top}px`,
+                left: `${billHoverPopup.left}px`,
+                top: `${billHoverPopup.top}px`,
                 transform: billHoverPopup.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)'
               }}
               className="z-50 w-64 max-w-[90vw] bg-slate-900 text-white rounded-2xl p-2.5 shadow-2xl border border-indigo-400/40 pointer-events-none"
@@ -1364,7 +2233,19 @@
                   onTouchStart={handleBillTouchStart}
                   onTouchMove={handleBillTouchMove}
                   onTouchEnd={handleBillTouchEnd}
-                  className={`w-full h-[76vh] overflow-hidden rounded-2xl bg-slate-900/70 border border-white/10 flex items-center justify-center select-none touch-none ${ billZoom > 1 ? (isDraggingBill ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in' }`} > <img src={activeBillModal.image} alt="Ảnh hóa đơn toàn màn hình" draggable={false} onClick={handleBillImageClick} style={{ transform: `translate(${billPan.x}px, ${billPan.y}px) scale(${billZoom})`,
+                  className={`w-full h-[76vh] overflow-hidden rounded-2xl bg-slate-900/70 border border-white/10 flex items-center justify-center select-none touch-none ${
+                    billZoom > 1
+                      ? (isDraggingBill ? 'cursor-grabbing' : 'cursor-grab')
+                      : 'cursor-zoom-in'
+                  }`}
+                >
+                  <img
+                    src={activeBillModal.image}
+                    alt="Ảnh hóa đơn toàn màn hình"
+                    draggable={false}
+                    onClick={handleBillImageClick}
+                    style={{
+                      transform: `translate(${billPan.x}px, ${billPan.y}px) scale(${billZoom})`,
                       transformOrigin: 'center center'
                     }}
                     className={`max-w-full max-h-full object-contain rounded-xl shadow-2xl bg-white ${
@@ -1385,7 +2266,8 @@
               onClick={(e) => e.stopPropagation()}
               style={{
                 position: 'fixed',
-                left: `${participantPopup.left}px`, top: `${participantPopup.top}px`,
+                left: `${participantPopup.left}px`,
+                top: `${participantPopup.top}px`,
                 transform: participantPopup.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)'
               }}
               className={`z-50 w-64 max-w-[90vw] bg-slate-900 text-white rounded-2xl p-3.5 shadow-2xl border border-emerald-500/30 ${
@@ -1535,4 +2417,48 @@
                     </button>
                     <button
                       onClick={() => setActiveQR(prev => ({ ...prev, mode: 'vietqr' }))}
-                      className={`px-3 py-1 rounded-lg transition-all ${activeQR.mode === 'vietqr' ? 'bg-white text-emerald-95
+                      className={`px-3 py-1 rounded-lg transition-all ${activeQR.mode === 'vietqr' ? 'bg-white text-emerald-950 shadow-sm' : 'text-slate-500'}`}
+                    >
+                      VietQR tự điền tiền
+                    </button>
+                  </div>
+                )}
+
+                <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 mb-4 inline-block">
+                  {activeQR.mode === 'uploaded' && activeQR.qrImage ? (
+                    <img
+                      src={activeQR.qrImage}
+                      alt="Ảnh QR tải lên"
+                      className="w-60 max-h-72 object-contain mx-auto rounded-xl"
+                    />
+                  ) : (
+                    <img
+                      src={`https://img.vietqr.io/image/${activeQR.bankId}-${activeQR.accountNo}-compact2.png?amount=${activeQR.amount}&addInfo=${encodeURIComponent(activeQR.addInfo)}&accountName=${encodeURIComponent(activeQR.accountName)}`}
+                      alt="VietQR"
+                      className="w-56 h-auto mx-auto rounded-xl"
+                    />
+                  )}
+                </div>
+
+                {activeQR.amount > 0 && (
+                  <div className="text-lg font-extrabold text-rose-600 mb-4">Cần chuyển: {formatVND(activeQR.amount)}</div>
+                )}
+                {activeQR.accountNo && (
+                  <button
+                    onClick={() => { navigator.clipboard.writeText(activeQR.accountNo); alert('Đã copy số tài khoản: ' + activeQR.accountNo); }}
+                    className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow"
+                  >
+                    Copy Số Tài Khoản
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
