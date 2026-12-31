@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Trùm Group - Chat & Quỹ Ăn Trưa</title>
+  <title>Trùm Group - Quỹ Ăn Trưa & Chat Nội Bộ</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -15,6 +15,7 @@
   <style>
     body { font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
     .chat-bg { background-color: #efeae2; background-image: radial-gradient(#d8d2c7 1px, transparent 1px); background-size: 18px 18px; }
+    .no-callout { -webkit-touch-callout: none; }
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">
@@ -25,7 +26,6 @@
 
     // ==================== CẤU HÌNH FIREBASE & HẰNG SỐ ====================
     const FIREBASE_DB_URL = "https://trum-group-default-rtdb.asia-southeast1.firebasedatabase.app";
-    // Có thể đổi link Firebase thứ 2 riêng cho Chat ở dòng dưới nếu muốn tách băng thông
     const FIREBASE_CHAT_URL = FIREBASE_DB_URL;
 
     const BASE_URL = FIREBASE_DB_URL.replace(/\/+$/, '');
@@ -38,9 +38,11 @@
     const CHAT_MSGS_EP = IS_CLOUD ? `${CHAT_BASE}/trumgroup_chat/messages.json` : '';
     const CHAT_LAST30_EP = IS_CLOUD ? `${CHAT_BASE}/trumgroup_chat/messages.json?orderBy=%22%24key%22&limitToLast=30` : '';
     const chatMsgEP = (k) => IS_CLOUD ? `${CHAT_BASE}/trumgroup_chat/messages/${encodeURIComponent(k)}.json` : '';
-    const JITSI_ROOM = "TrumGroup-NoiBo-Call-2026";
 
+    const VALID_TABS = ['thongbao', 'chiatien', 'congno', 'thanhvien', 'chat'];
+    const REACTIONS = ['😂', '❤️', '👍', '😮', '😢', '👏'];
     const DEBT_MIN = 100;
+
     const THREATS = [
       "⚠️ Cảnh báo: Tiền ăn không phải lá mít! Ăn trưa thì nhanh mà chuyển khoản chậm, bữa sau tự mang cặp lồng ngồi góc phòng!",
       "🔥 Nhắn gửi các đồng chí nợ tiền ăn: Bún chả vẫn thơm, liên hoan vẫn zô nhiệt tình mà tiền thì lẩn đi đâu? Chuyển khoản ngay cho chủ chi kẻo bị bêu tên toàn Trùm Group!",
@@ -69,6 +71,15 @@
 
     const loadLS = (k, fb) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch { return fb; } };
     const saveLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+    const getInitialTab = () => {
+      try {
+        const saved = sessionStorage.getItem('trumgroup_active_tab');
+        return VALID_TABS.includes(saved) ? saved : 'thongbao';
+      } catch {
+        return 'thongbao';
+      }
+    };
 
     const normList = (raw, sortDesc = false) => {
       if (!raw || typeof raw !== 'object') return [];
@@ -186,7 +197,7 @@
     // ==================== COMPONENT CHÍNH ====================
     function App() {
       const today = new Date().toISOString().split('T')[0];
-      const [tab, setTab] = useState('chat'); // Tab Chat mặc định
+      const [tab, setTab] = useState(getInitialTab);
       const [members, setMembers] = useState(() => loadLS('trumgroup_members', []));
       const [meals, setMeals] = useState(() => loadLS('trumgroup_meals', []));
       const [settlements, setSettlements] = useState(() => loadLS('trumgroup_settlements', []));
@@ -202,10 +213,10 @@
       const [chatMsgs, setChatMsgs] = useState(() => loadLS('trumgroup_chat_msgs', []));
       const [chatText, setChatText] = useState('');
       const [replyTo, setReplyTo] = useState(null);
+      const [activeMsgId, setActiveMsgId] = useState(null);
       const [showAttach, setShowAttach] = useState(false);
       const [pollModal, setPollModal] = useState({ open: false, q: '', opts: ['', ''] });
       const [eventModal, setEventModal] = useState({ open: false, title: '', time: '', place: '' });
-      const [callModal, setCallModal] = useState(null); // 'audio' | 'video' | null
 
       const [qrModal, setQrModal] = useState(null);
       const [adminModal, setAdminModal] = useState({ mode: null, cur: '', next: '', conf: '', err: '' });
@@ -230,17 +241,33 @@
       const chatEndRef = useRef(null);
       const timerRef = useRef(null);
       const chatTimerRef = useRef(null);
+      const pressTimerRef = useRef(null);
+      const longPressRef = useRef(false);
 
-      // Đóng popup khi cuộn hoặc click ngoài
+      // Ghi nhớ tab đang mở khi refresh (F5), mở cửa sổ mới quay về Thông báo
       useEffect(() => {
-        if (!partPop && !billPop && !scorePop) return;
-        const close = () => { setPartPop(null); setBillPop(null); setScorePop(null); };
+        try { sessionStorage.setItem('trumgroup_active_tab', tab); } catch {}
+      }, [tab]);
+
+      // Đóng các popup / thanh cảm xúc khi cuộn hoặc click ra ngoài
+      useEffect(() => {
+        if (!partPop && !billPop && !scorePop && !activeMsgId) return;
+        const close = () => {
+          setPartPop(null);
+          setBillPop(null);
+          setScorePop(null);
+          setActiveMsgId(null);
+        };
         window.addEventListener('click', close);
         window.addEventListener('scroll', close, true);
-        return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
-      }, [partPop, billPop, scorePop]);
+        return () => {
+          window.removeEventListener('click', close);
+          window.removeEventListener('scroll', close, true);
+        };
+      }, [partPop, billPop, scorePop, activeMsgId]);
 
-      // Kiểm tra phiên đăng nhập Chat còn khớp thành viên không
+      useEffect(() => () => clearTimeout(pressTimerRef.current), []);
+
       const currentChatMember = useMemo(() => {
         if (!chatUser) return null;
         return members.find(m => m.id === chatUser.memberId && m.chatPassHash === chatUser.token) || null;
@@ -353,7 +380,16 @@
         }
       };
 
-      // Tự động dọn rác Chat (chạy tối đa 1 lần/ngày): xóa ảnh quá 30 ngày hoặc khi tổng tin > 1000 (giữ lại chữ)
+      const pushOldToCloud = async () => {
+        const toMap = (arr, p) => Object.fromEntries(arr.map(it => [it._fbKey || it.id || uid(p), stripMeta(it)]));
+        const ok = await cloudReq(ROOT_EP, 'PUT', {
+          members: toMap(members, 'm'), meals: toMap(meals, 'meal'),
+          settlements: toMap(settlements, 'set'), adminHash: adminHash || '', updatedAt: Date.now()
+        });
+        if (ok) alert('Đã đẩy toàn bộ dữ liệu cũ lên Google Firebase!');
+      };
+
+      // Tự động dọn rác Chat (tối đa 1 lần/ngày): xóa ảnh quá 30 ngày hoặc vượt 1.000 tin (giữ lại chữ)
       const runChatGC = async () => {
         if (!IS_CLOUD) return;
         const lastGC = Number(localStorage.getItem('trumgroup_last_gc') || 0);
@@ -417,6 +453,7 @@
         setChatMsgs(p => { const n = [...p, rec].slice(-30); saveLS('trumgroup_chat_msgs', n); return n; });
         setChatText('');
         setReplyTo(null);
+        setActiveMsgId(null);
         setShowAttach(false);
         await cloudReq(chatMsgEP(id), 'PUT', stripMeta(rec));
         runChatGC();
@@ -456,7 +493,7 @@
         if (!currentChatMember || !msg.poll) return;
         const votes = { ...(msg.poll.votes || {}), [currentChatMember.id]: optIdx };
         const updated = { ...msg, poll: { ...msg.poll, votes } };
-        setChatMsgs(p => p.map(x => x.id === msg.id ? updated : x));
+        setChatMsgs(p => { const n = p.map(x => x.id === msg.id ? updated : x); saveLS('trumgroup_chat_msgs', n); return n; });
         await cloudReq(chatMsgEP(msg._fbKey || msg.id), 'PATCH', { poll: updated.poll });
       };
 
@@ -473,7 +510,7 @@
         if (going[currentChatMember.id]) delete going[currentChatMember.id];
         else going[currentChatMember.id] = currentChatMember.name;
         const updated = { ...msg, event: { ...msg.event, going } };
-        setChatMsgs(p => p.map(x => x.id === msg.id ? updated : x));
+        setChatMsgs(p => { const n = p.map(x => x.id === msg.id ? updated : x); saveLS('trumgroup_chat_msgs', n); return n; });
         await cloudReq(chatMsgEP(msg._fbKey || msg.id), 'PATCH', { event: updated.event });
       };
 
@@ -482,8 +519,30 @@
         const reactions = { ...(msg.reactions || {}) };
         if (reactions[currentChatMember.id] === emoji) delete reactions[currentChatMember.id];
         else reactions[currentChatMember.id] = emoji;
-        setChatMsgs(p => p.map(x => x.id === msg.id ? { ...x, reactions } : x));
+        setActiveMsgId(null);
+        setChatMsgs(p => { const n = p.map(x => x.id === msg.id ? { ...x, reactions } : x); saveLS('trumgroup_chat_msgs', n); return n; });
         await cloudReq(chatMsgEP(msg._fbKey || msg.id), 'PATCH', { reactions });
+      };
+
+      const startMsgHold = (msgId) => {
+        clearTimeout(pressTimerRef.current);
+        longPressRef.current = false;
+        pressTimerRef.current = setTimeout(() => {
+          longPressRef.current = true;
+          setActiveMsgId(msgId);
+          if (navigator.vibrate) { try { navigator.vibrate(15); } catch {} }
+        }, 450);
+      };
+
+      const cancelMsgHold = () => clearTimeout(pressTimerRef.current);
+
+      const handleMsgTap = (e, msgId) => {
+        e.stopPropagation();
+        if (longPressRef.current) {
+          longPressRef.current = false;
+          return;
+        }
+        setActiveMsgId(p => p === msgId ? null : msgId);
       };
 
       // ==================== TÍNH TOÁN CÔNG NỢ & ĐIỂM TÍN NHIỆM FICO ====================
@@ -770,13 +829,14 @@
                 <div className="w-11 h-11 rounded-2xl bg-white text-emerald-950 flex items-center justify-center font-extrabold text-lg shadow-lg border-2 border-emerald-800">TG</div>
                 <div>
                   <h1 className="text-lg md:text-xl font-extrabold tracking-tight uppercase">Trùm Group</h1>
-                  <p className="text-xs text-emerald-300">Chat Nội Bộ & Quỹ Ăn Trưa / Liên Hoan</p>
+                  <p className="text-xs text-emerald-300">Quỹ Ăn Trưa / Liên Hoan & Chat Nội Bộ</p>
                 </div>
               </div>
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-1.5">
                   {sync.st === 'synced' && <span className="px-2.5 py-1 rounded-full bg-emerald-800/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-200">⚡ Realtime</span>}
                   {(sync.st === 'loading' || sync.st === 'saving') && <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-[11px] font-bold text-amber-200 animate-pulse">⏳ {sync.st === 'loading' ? 'Đang tải...' : 'Đang lưu...'}</span>}
+                  {sync.st === 'local' && <span className="px-2.5 py-1 rounded-full bg-slate-700 text-[11px] font-bold text-slate-300">⚠️ Chưa gắn Firebase</span>}
                   {sync.st === 'error' && <span className="px-2.5 py-1 rounded-full bg-rose-600/90 text-[11px] font-bold" title={sync.err}>❌ Lỗi</span>}
                   {IS_CLOUD && <button onClick={() => { fetchCloud(false); fetchChatLast30(); }} className="px-2.5 py-1 rounded-full bg-emerald-900 hover:bg-emerald-800 border border-emerald-700 text-[11px] font-bold">🔄 Làm mới</button>}
                 </div>
@@ -788,13 +848,13 @@
             </div>
             <div className="max-w-7xl mx-auto px-4 flex overflow-x-auto gap-1.5 pb-2.5">
               {[
-                { id: 'chat', lb: '💬 0. Chat' },
                 { id: 'thongbao', lb: '📢 1. Thông báo' },
                 { id: 'chiatien', lb: '🍜 2. Chia tiền ăn' },
                 { id: 'congno', lb: '📊 3. Công nợ' },
-                { id: 'thanhvien', lb: `${isAdmin ? '🔓' : '🔒'} 4. Thành viên (${members.length})` }
+                { id: 'thanhvien', lb: `${isAdmin ? '🔓' : '🔒'} 4. Thành viên (${members.length})` },
+                { id: 'chat', lb: '💬 5. Chat' }
               ].map(t => (
-                <button key={t.id} onClick={() => { setTab(t.id); setPartPop(null); setBillPop(null); setScorePop(null); }}
+                <button key={t.id} onClick={() => { setTab(t.id); setPartPop(null); setBillPop(null); setScorePop(null); setActiveMsgId(null); }}
                   className={`px-3.5 py-2 rounded-xl text-xs md:text-sm font-bold whitespace-nowrap transition-all ${tab === t.id ? 'bg-white text-emerald-950 shadow-md' : 'bg-emerald-900/60 text-emerald-100 hover:bg-emerald-900'}`}>
                   {t.lb}
                 </button>
@@ -806,20 +866,6 @@
             {/* PANO HƯỚNG DẪN BÊN TRÁI (TỰ ĐỔI THEO TAB) */}
             <aside className="w-full lg:w-64 xl:w-72 shrink-0 lg:sticky lg:top-28">
               <div className="bg-white rounded-2xl p-4 shadow-sm border border-emerald-900/15 space-y-3">
-                {tab === 'chat' && (
-                  <>
-                    <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-                      <span className="w-7 h-7 rounded-lg bg-emerald-100 flex items-center justify-center text-sm">💬</span>
-                      <h2 className="text-sm font-extrabold text-emerald-950 uppercase">Hướng Dẫn Chat</h2>
-                    </div>
-                    <ul className="space-y-2.5 text-xs text-slate-600 leading-relaxed">
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">1.</span><span>Đăng nhập 1 lần đầu bằng tài khoản Admin cấp ở <strong>Tab 4</strong>, lần sau tự nhớ.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">2.</span><span>Bấm <strong>➕</strong> để chụp <strong>Camera</strong>, gửi <strong>Vị trí</strong>, tạo <strong>Poll</strong> hoặc <strong>Event</strong>.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-emerald-800">3.</span><span>Bấm <strong>📞 / 📹</strong> góc trên khung chat để gọi nhóm qua <strong>Jitsi Meet</strong>.</span></li>
-                      <li className="flex gap-2"><span className="font-bold text-amber-600">🧹</span><span>Chỉ tải 30 tin gần nhất; ảnh quá 30 ngày (hoặc &gt;1.000 tin) tự xóa để tiết kiệm data.</span></li>
-                    </ul>
-                  </>
-                )}
                 {tab === 'thongbao' && (
                   <>
                     <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
@@ -871,6 +917,20 @@
                     </ul>
                   </>
                 )}
+                {tab === 'chat' && (
+                  <>
+                    <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+                      <span className="w-7 h-7 rounded-lg bg-emerald-100 flex items-center justify-center text-sm">💬</span>
+                      <h2 className="text-sm font-extrabold text-emerald-950 uppercase">Hướng Dẫn Chat</h2>
+                    </div>
+                    <ul className="space-y-2.5 text-xs text-slate-600 leading-relaxed">
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">1.</span><span>Đăng nhập 1 lần đầu bằng tài khoản Admin cấp ở <strong>Tab 4</strong>, lần sau tự nhớ.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">2.</span><span><strong>Ấn vào tin nhắn</strong> (hoặc giữ trên điện thoại) để thả cảm xúc & <strong>Trả lời</strong>.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-emerald-800">3.</span><span>Bấm <strong>➕</strong> để chụp <strong>Camera</strong>, gửi <strong>Vị trí</strong>, tạo <strong>Poll</strong> hoặc <strong>Event</strong>.</span></li>
+                      <li className="flex gap-2"><span className="font-bold text-amber-600">🧹</span><span>Chỉ tải 30 tin gần nhất; ảnh quá 30 ngày (hoặc &gt;1.000 tin) tự xóa để tiết kiệm data.</span></li>
+                    </ul>
+                  </>
+                )}
                 <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 bg-emerald-50/70 -mx-4 -mb-4 px-4 py-2.5 rounded-b-2xl">
                   ⚡ Dữ liệu đồng bộ Realtime giữa tất cả thành viên.
                 </div>
@@ -879,190 +939,20 @@
 
             {/* NỘI DUNG CHÍNH */}
             <main className="flex-1 min-w-0 w-full space-y-6">
-              {/* TAB 0: CHAT NỘI BỘ KIỂU WHATSAPP */}
-              {tab === 'chat' && (
-                <div className="bg-white rounded-2xl shadow-sm border border-emerald-900/15 overflow-hidden flex flex-col" style={{ height: '76vh', minHeight: '520px' }}>
-                  {!currentChatMember ? (
-                    <div className="flex-1 flex items-center justify-center p-6 chat-bg">
-                      <form onSubmit={handleChatLogin} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-xl border border-slate-200 space-y-4">
-                        <div className="text-center">
-                          <div className="w-14 h-14 rounded-2xl bg-emerald-900 text-white flex items-center justify-center text-2xl mx-auto mb-2 shadow">💬</div>
-                          <h2 className="text-lg font-extrabold text-emerald-950">Đăng Nhập Chat Trùm Group</h2>
-                          <p className="text-xs text-slate-500 mt-1">Nhập 1 lần đầu, máy sẽ tự nhớ cho các lần sau.</p>
-                        </div>
-                        <div className="space-y-2.5">
-                          <input type="text" placeholder="Tên đăng nhập (VD: cuong)" value={loginForm.username} onChange={e => setLoginForm(p => ({ ...p, username: e.target.value, err: '' }))}
-                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold" />
-                          <input type="password" placeholder="Mật khẩu Chat..." value={loginForm.password} onChange={e => setLoginForm(p => ({ ...p, password: e.target.value, err: '' }))}
-                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold" />
-                        </div>
-                        {loginForm.err && <div className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">⚠️ {loginForm.err}</div>}
-                        <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow">Vào Phòng Chat</button>
-                        <p className="text-[11px] text-slate-400 text-center">Chưa có tài khoản? Nhờ Admin cấp ở <strong>Tab 4. Thành viên</strong>.</p>
-                      </form>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Header Chat */}
-                      <div className="bg-emerald-900 text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
-                        <div className="min-w-0">
-                          <div className="font-extrabold text-sm sm:text-base truncate">Trùm Group ({members.length} thành viên)</div>
-                          <div className="text-[11px] text-emerald-200 truncate">Đang chat với tư cách: <strong>{currentChatMember.name}</strong></div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button onClick={() => setCallModal('audio')} className="px-2.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-bold" title="Gọi thoại Jitsi">📞 Call</button>
-                          <button onClick={() => setCallModal('video')} className="px-2.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-bold" title="Gọi Video Jitsi">📹 Video</button>
-                          <button onClick={() => { if (confirm('Đăng xuất khỏi Chat trên máy này?')) { localStorage.removeItem('trumgroup_chat_auth'); setChatUser(null); } }}
-                            className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[11px] font-bold">Thoát</button>
-                        </div>
-                      </div>
-
-                      {/* Danh sách tin nhắn (30 tin gần nhất) */}
-                      <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 chat-bg">
-                        {!chatMsgs.length && <div className="text-center text-xs text-slate-500 bg-white/80 rounded-xl py-2 px-4 max-w-xs mx-auto">Chưa có tin nhắn nào. Hãy mở bát đi anh em!</div>}
-                        {chatMsgs.map((msg, idx) => {
-                          const isMe = msg.senderId === currentChatMember.id;
-                          const dayLb = fmtDayLabel(msg.createdAt);
-                          const prevDayLb = idx > 0 ? fmtDayLabel(chatMsgs[idx - 1].createdAt) : '';
-                          const reacts = Object.values(msg.reactions || {});
-                          return (
-                            <React.Fragment key={msg.id}>
-                              {dayLb !== prevDayLb && (
-                                <div className="text-center my-2">
-                                  <span className="px-3 py-1 rounded-full bg-white/90 text-slate-600 text-[11px] font-bold shadow-sm">{dayLb}</span>
-                                </div>
-                              )}
-                              <div className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
-                                <div className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-sm relative group ${isMe ? 'bg-emerald-100 text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'}`}>
-                                  {!isMe && <div className="text-[11px] font-extrabold text-emerald-800 mb-0.5">{msg.senderName}</div>}
-
-                                  {msg.replyTo && (
-                                    <div className="bg-black/5 border-l-4 border-emerald-600 rounded px-2 py-1 mb-1.5 text-[11px]">
-                                      <div className="font-bold text-emerald-900">{msg.replyTo.senderName}</div>
-                                      <div className="text-slate-600 truncate">{msg.replyTo.text}</div>
-                                    </div>
-                                  )}
-
-                                  {msg.image && (
-                                    <img src={msg.image} alt="Camera" onClick={() => openBillView({ image: msg.image, title: `Ảnh của ${msg.senderName}`, date: fmtTime(msg.createdAt), totalBill: 0 })}
-                                      className="rounded-xl max-h-60 object-cover mb-1.5 cursor-pointer border border-black/10" />
-                                  )}
-                                  {msg.imageExpired && !msg.image && (
-                                    <div className="text-[11px] italic text-slate-400 bg-slate-100 rounded-lg px-2.5 py-1.5 mb-1">🖼️ Ảnh đã hết hạn lưu trữ (quá 30 ngày)</div>
-                                  )}
-
-                                  {msg.location && (
-                                    <a href={`https://www.google.com/maps?q=${msg.location.lat},${msg.location.lng}`} target="_blank" rel="noreferrer"
-                                      className="block bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 mb-1 hover:bg-emerald-100">
-                                      <div className="text-xs font-extrabold text-emerald-900">📍 Vị trí đã chia sẻ</div>
-                                      <div className="text-[11px] text-emerald-700 underline mt-0.5">Mở trên Google Maps ↗</div>
-                                    </a>
-                                  )}
-
-                                  {msg.poll && (
-                                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 mb-1 min-w-[210px] space-y-1.5">
-                                      <div className="text-xs font-extrabold text-amber-950">📊 {msg.poll.question}</div>
-                                      {(msg.poll.options || []).map((opt, oi) => {
-                                        const votes = msg.poll.votes || {};
-                                        const count = Object.values(votes).filter(v => v === oi).length;
-                                        const myVote = votes[currentChatMember.id] === oi;
-                                        return (
-                                          <button key={oi} onClick={() => handleVotePoll(msg, oi)}
-                                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold flex justify-between items-center border ${myVote ? 'bg-emerald-900 text-white border-emerald-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}>
-                                            <span>{opt}</span>
-                                            <span className="font-bold text-[11px]">{count}</span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-
-                                  {msg.event && (
-                                    <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-2.5 mb-1 min-w-[210px] space-y-1">
-                                      <div className="text-xs font-extrabold text-indigo-950">📅 {msg.event.title}</div>
-                                      {msg.event.time && <div className="text-[11px] text-indigo-800">🕒 {msg.event.time}</div>}
-                                      {msg.event.place && <div className="text-[11px] text-indigo-800">📍 {msg.event.place}</div>}
-                                      <div className="flex items-center justify-between pt-1.5 border-t border-indigo-200/70 mt-1">
-                                        <span className="text-[11px] font-bold text-indigo-900">👥 {Object.keys(msg.event.going || {}).length} người tham gia</span>
-                                        <button onClick={() => handleToggleEvent(msg)}
-                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${msg.event.going?.[currentChatMember.id] ? 'bg-emerald-700 text-white' : 'bg-white text-indigo-900 border border-indigo-300'}`}>
-                                          {msg.event.going?.[currentChatMember.id] ? '✓ Đã đăng ký' : '+ Tham gia'}
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {msg.text && <div className="text-sm whitespace-pre-wrap break-words">{msg.text}</div>}
-
-                                  <div className="flex items-center justify-between gap-3 mt-1">
-                                    <div className="flex items-center gap-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                                      <button onClick={() => setReplyTo(msg)} className="text-[11px] hover:underline text-slate-600 font-semibold">↩️</button>
-                                      {['😂', '❤️', '👍'].map(em => (
-                                        <button key={em} onClick={() => handleReactMsg(msg, em)} className="text-[11px] hover:scale-125 transition-transform">{em}</button>
-                                      ))}
-                                    </div>
-                                    <span className="text-[10px] text-slate-500">{fmtTime(msg.createdAt)}</span>
-                                  </div>
-
-                                  {reacts.length > 0 && (
-                                    <div className="flex flex-wrap gap-1 mt-1">
-                                      {Array.from(new Set(reacts)).map(em => (
-                                        <span key={em} className="px-1.5 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] shadow-sm">
-                                          {em} {reacts.filter(x => x === em).length}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            </React.Fragment>
-                          );
-                        })}
-                        <div ref={chatEndRef} />
-                      </div>
-
-                      {/* Thanh Reply */}
-                      {replyTo && (
-                        <div className="bg-emerald-50 border-t border-emerald-200 px-3 py-1.5 flex items-center justify-between text-xs shrink-0">
-                          <div className="truncate">Đang trả lời <strong>{replyTo.senderName}</strong>: {replyTo.text || 'Đính kèm'}</div>
-                          <button onClick={() => setReplyTo(null)} className="font-bold text-slate-500 px-2">✕</button>
-                        </div>
-                      )}
-
-                      {/* Ngăn kéo đính kèm kiểu WhatsApp */}
-                      {showAttach && (
-                        <div className="bg-slate-50 border-t border-slate-200 p-3 grid grid-cols-4 gap-2 text-center shrink-0">
-                          <button onClick={() => camInputRef.current?.click()} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
-                            <span className="text-xl">📷</span><span className="text-[11px] font-bold">Camera</span>
-                          </button>
-                          <button onClick={handleShareLocation} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
-                            <span className="text-xl">📍</span><span className="text-[11px] font-bold">Vị trí</span>
-                          </button>
-                          <button onClick={() => { setShowAttach(false); setPollModal({ open: true, q: '', opts: ['', ''] }); }} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
-                            <span className="text-xl">📊</span><span className="text-[11px] font-bold">Poll</span>
-                          </button>
-                          <button onClick={() => { setShowAttach(false); setEventModal({ open: true, title: '', time: '', place: '' }); }} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
-                            <span className="text-xl">📅</span><span className="text-[11px] font-bold">Event</span>
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Ô nhập tin nhắn */}
-                      <form onSubmit={(e) => { e.preventDefault(); if (chatText.trim()) sendChatMsg({ text: chatText.trim() }); }}
-                        className="bg-white border-t border-slate-200 p-2.5 flex items-center gap-2 shrink-0">
-                        <input ref={camInputRef} type="file" accept="image/*" capture="environment" onChange={handleCameraCapture} className="hidden" />
-                        <button type="button" onClick={() => setShowAttach(p => !p)} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-lg font-bold shrink-0">{showAttach ? '✕' : '➕'}</button>
-                        <button type="button" onClick={() => camInputRef.current?.click()} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-lg shrink-0" title="Chụp ảnh Camera">📷</button>
-                        <input type="text" placeholder="Nhắn tin cho Trùm Group..." value={chatText} onChange={e => setChatText(e.target.value)}
-                          className="flex-1 bg-slate-100 rounded-full px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600" />
-                        <button type="submit" className="px-4 h-10 rounded-full bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shrink-0">Gửi</button>
-                      </form>
-                    </>
-                  )}
+              {sync.st === 'error' && sync.err && (
+                <div className="bg-rose-100 border border-rose-400 text-rose-900 px-4 py-3 rounded-xl text-xs font-semibold flex justify-between items-center gap-2">
+                  <span>❌ Lỗi Google Firebase: {sync.err}</span>
+                  <button onClick={() => fetchCloud(false)} className="px-3 py-1 bg-rose-700 text-white rounded-lg font-bold">Thử lại</button>
+                </div>
+              )}
+              {sync.pushOld && IS_CLOUD && (
+                <div className="bg-amber-50 border-2 border-amber-400 text-amber-950 px-4 py-3 rounded-2xl text-xs font-semibold flex flex-wrap justify-between items-center gap-3">
+                  <span>📦 Có dữ liệu cũ trên máy ({members.length} thành viên, {meals.length} bữa ăn) nhưng Firebase đang trống.</span>
+                  <button onClick={pushOldToCloud} className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow">☁️ Đẩy lên Google</button>
                 </div>
               )}
 
-              {/* TAB 1: THÔNG BÁO */}
+              {/* TAB 1: THÔNG BÁO (MẶC ĐỊNH) */}
               {tab === 'thongbao' && (
                 <div className="space-y-6">
                   <div className="bg-rose-50 border-2 border-rose-500 text-rose-900 p-5 rounded-2xl shadow-md flex items-start gap-4">
@@ -1170,17 +1060,21 @@
                           <button type="button" onClick={() => setMealForm({ ...mealForm, participants: [] })} className="text-xs text-slate-500 font-semibold hover:underline">Bỏ chọn</button>
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                        {members.map(m => {
-                          const chk = mealForm.participants.includes(m.id);
-                          return (
-                            <label key={m.id} className={`flex items-center gap-2 p-2 rounded-lg text-xs font-semibold cursor-pointer border ${chk ? 'bg-emerald-50 border-emerald-400 text-emerald-950' : 'bg-white border-slate-200 text-slate-500'}`}>
-                              <input type="checkbox" checked={chk} onChange={e => setMealForm({ ...mealForm, participants: e.target.checked ? [...mealForm.participants, m.id] : mealForm.participants.filter(id => id !== m.id) })} />
-                              <span className="truncate">{m.name}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
+                      {!members.length ? (
+                        <div className="text-xs text-slate-400 bg-slate-50 p-3 rounded-xl border border-slate-200">Chưa có thành viên. Hãy thêm ở Tab 4 trước.</div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                          {members.map(m => {
+                            const chk = mealForm.participants.includes(m.id);
+                            return (
+                              <label key={m.id} className={`flex items-center gap-2 p-2 rounded-lg text-xs font-semibold cursor-pointer border ${chk ? 'bg-emerald-50 border-emerald-400 text-emerald-950' : 'bg-white border-slate-200 text-slate-500'}`}>
+                                <input type="checkbox" checked={chk} onChange={e => setMealForm({ ...mealForm, participants: e.target.checked ? [...mealForm.participants, m.id] : mealForm.participants.filter(id => id !== m.id) })} />
+                                <span className="truncate">{m.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                     <button onClick={saveMeal} className="w-full py-2.5 bg-emerald-900 hover:bg-emerald-950 text-white font-bold rounded-xl text-sm shadow">{editMealId ? 'Cập Nhật Bữa Ăn' : 'Lưu Bữa Ăn & Chia Tiền'}</button>
                   </div>
@@ -1236,7 +1130,13 @@
                               <td className="py-2.5 px-2 font-bold text-slate-700 whitespace-nowrap">{fmtVND(calcShare(n.totalBill, cnt))}</td>
                               <td className="py-2.5 px-2 text-center">
                                 <div className="flex flex-wrap justify-center gap-1">
-                                  <button onClick={() => { setEditMealId(n.id); setMealForm({ date: n.date, type: n.type || 'Ăn trưa', title: n.title, payerId: n.payerId, totalBill: fmtBillInput(String(n.totalBill || '').replace('.', ',')), participants: n.participants || [], billImage: n.billImage || '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="px-2 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-[11px] font-bold">Sửa</button>
+                                  <button onClick={() => {
+                                    setEditMealId(n.id);
+                                    setMealForm({ date: n.date, type: n.type || 'Ăn trưa', title: n.title, payerId: n.payerId, totalBill: fmtBillInput(String(n.totalBill || '').replace('.', ',')), participants: n.participants || [], billImage: n.billImage || '' });
+                                    setOcr({ st: 'idle', msg: '' });
+                                    if (billInputRef.current) billInputRef.current.value = '';
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  }} className="px-2 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded text-[11px] font-bold">Sửa</button>
                                   <button onClick={() => delMeal(n)} className="px-2 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded text-[11px] font-bold">Xóa</button>
                                 </div>
                               </td>
@@ -1353,8 +1253,8 @@
                   {!isAdmin ? (
                     <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-start gap-3"><span className="text-2xl">🔒</span><div><h3 className="text-sm font-extrabold uppercase text-amber-300">Tab Thành Viên & Ngân Hàng Đang Khóa</h3><p className="text-xs text-slate-300 mt-0.5">Chỉ Admin mới mở khóa sửa STK, QR và cấp tài khoản Chat.</p></div></div>
-                      <button disabled={sync.st === 'loading'} onClick={() => setAdminModal({ mode: adminHash ? 'unlock' : 'setup', cur: '', next: '', conf: '', err: '' })} className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-bold shrink-0">
-                        {adminHash ? '🔑 Mở khóa Admin' : '🔐 Tạo mật khẩu Admin'}
+                      <button disabled={sync.st === 'loading'} onClick={() => setAdminModal({ mode: adminHash ? 'unlock' : 'setup', cur: '', next: '', conf: '', err: '' })} className="px-4 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold shrink-0">
+                        {sync.st === 'loading' ? '⏳ Đang tải...' : adminHash ? '🔑 Mở khóa Admin' : '🔐 Tạo mật khẩu Admin'}
                       </button>
                     </div>
                   ) : (
@@ -1404,7 +1304,9 @@
                         <tr><th className="py-2.5 px-3">Họ tên</th><th className="py-2.5 px-3">Tài khoản Chat</th><th className="py-2.5 px-3">Ngân hàng & STK</th><th className="py-2.5 px-3 text-center">Ảnh QR</th><th className="py-2.5 px-3 text-center">Thao tác</th></tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {members.map(m => (
+                        {!members.length ? (
+                          <tr><td colSpan="5" className="text-center py-6 text-slate-400">Chưa có thành viên nào.</td></tr>
+                        ) : members.map(m => (
                           <tr key={m.id} className="hover:bg-slate-50">
                             <td className="py-3 px-3 font-bold text-slate-900">{m.name}</td>
                             <td className="py-3 px-3 text-xs">{m.username ? <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">@{m.username}</span> : <span className="text-slate-400 italic">Chưa cấp</span>}</td>
@@ -1414,7 +1316,12 @@
                               {(m.qrImage || (m.bankId && m.accountNo)) && <button onClick={() => openQR(m, 0, `Mã QR của ${m.name}`)} className="px-2.5 py-1 bg-emerald-50 text-emerald-800 rounded text-xs font-bold">QR</button>}
                               {isAdmin && (
                                 <>
-                                  <button onClick={() => { setEditMemId(m.id); setMemForm({ name: m.name, bankId: m.bankId || '', accountNo: m.accountNo || '', accountName: m.accountName || '', qrImage: m.qrImage || '', username: m.username || '', chatPass: '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="px-2.5 py-1 bg-amber-50 text-amber-700 rounded text-xs font-bold">Sửa</button>
+                                  <button onClick={() => {
+                                    setEditMemId(m.id);
+                                    setMemForm({ name: m.name, bankId: m.bankId || '', accountNo: m.accountNo || '', accountName: m.accountName || '', qrImage: m.qrImage || '', username: m.username || '', chatPass: '' });
+                                    if (qrInputRef.current) qrInputRef.current.value = '';
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  }} className="px-2.5 py-1 bg-amber-50 text-amber-700 rounded text-xs font-bold">Sửa</button>
                                   <button onClick={() => delMember(m)} className="px-2.5 py-1 bg-rose-50 text-rose-600 rounded text-xs font-bold">Xóa</button>
                                 </>
                               )}
@@ -1426,26 +1333,232 @@
                   </div>
                 </div>
               )}
+
+              {/* TAB 5: CHAT NỘI BỘ KIỂU WHATSAPP (ĐÃ BỎ GỌI ĐIỆN) */}
+              {tab === 'chat' && (
+                <div className="bg-white rounded-2xl shadow-sm border border-emerald-900/15 overflow-hidden flex flex-col" style={{ height: '76vh', minHeight: '520px' }}>
+                  {!currentChatMember ? (
+                    <div className="flex-1 flex items-center justify-center p-6 chat-bg">
+                      <form onSubmit={handleChatLogin} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-xl border border-slate-200 space-y-4">
+                        <div className="text-center">
+                          <div className="w-14 h-14 rounded-2xl bg-emerald-900 text-white flex items-center justify-center text-2xl mx-auto mb-2 shadow">💬</div>
+                          <h2 className="text-lg font-extrabold text-emerald-950">Đăng Nhập Chat Trùm Group</h2>
+                          <p className="text-xs text-slate-500 mt-1">Nhập 1 lần đầu, máy sẽ tự nhớ cho các lần sau.</p>
+                        </div>
+                        <div className="space-y-2.5">
+                          <input type="text" placeholder="Tên đăng nhập (VD: cuong)" value={loginForm.username} onChange={e => setLoginForm(p => ({ ...p, username: e.target.value, err: '' }))}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold" />
+                          <input type="password" placeholder="Mật khẩu Chat..." value={loginForm.password} onChange={e => setLoginForm(p => ({ ...p, password: e.target.value, err: '' }))}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold" />
+                        </div>
+                        {loginForm.err && <div className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">⚠️ {loginForm.err}</div>}
+                        <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shadow">Vào Phòng Chat</button>
+                        <p className="text-[11px] text-slate-400 text-center">Chưa có tài khoản? Nhờ Admin cấp ở <strong>Tab 4. Thành viên</strong>.</p>
+                      </form>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Header Chat */}
+                      <div className="bg-emerald-900 text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-sm sm:text-base truncate">Trùm Group ({members.length} thành viên)</div>
+                          <div className="text-[11px] text-emerald-200 truncate">Đang chat với tư cách: <strong>{currentChatMember.name}</strong></div>
+                        </div>
+                        <button onClick={() => { if (confirm('Đăng xuất khỏi Chat trên máy này?')) { localStorage.removeItem('trumgroup_chat_auth'); setChatUser(null); setActiveMsgId(null); } }}
+                          className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[11px] font-bold shrink-0">Thoát</button>
+                      </div>
+
+                      {/* Danh sách tin nhắn (30 tin gần nhất) */}
+                      <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 chat-bg">
+                        {!chatMsgs.length && <div className="text-center text-xs text-slate-500 bg-white/80 rounded-xl py-2 px-4 max-w-xs mx-auto">Chưa có tin nhắn nào. Hãy mở bát đi anh em!</div>}
+                        {chatMsgs.map((msg, idx) => {
+                          const isMe = msg.senderId === currentChatMember.id;
+                          const isActive = activeMsgId === msg.id;
+                          const myReact = msg.reactions?.[currentChatMember.id];
+                          const dayLb = fmtDayLabel(msg.createdAt);
+                          const prevDayLb = idx > 0 ? fmtDayLabel(chatMsgs[idx - 1].createdAt) : '';
+                          const reacts = Object.values(msg.reactions || {});
+                          return (
+                            <React.Fragment key={msg.id}>
+                              {dayLb !== prevDayLb && (
+                                <div className="text-center my-2">
+                                  <span className="px-3 py-1 rounded-full bg-white/90 text-slate-600 text-[11px] font-bold shadow-sm">{dayLb}</span>
+                                </div>
+                              )}
+                              <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
+                                <div
+                                  onClick={(e) => handleMsgTap(e, msg.id)}
+                                  onTouchStart={() => startMsgHold(msg.id)}
+                                  onTouchMove={cancelMsgHold}
+                                  onTouchEnd={cancelMsgHold}
+                                  onTouchCancel={cancelMsgHold}
+                                  className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-sm relative cursor-pointer select-none sm:select-text no-callout transition-all ${isMe ? 'bg-emerald-100 text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'} ${isActive ? 'ring-2 ring-emerald-500/70 shadow-md' : ''}`}
+                                >
+                                  {!isMe && <div className="text-[11px] font-extrabold text-emerald-800 mb-0.5">{msg.senderName}</div>}
+
+                                  {msg.replyTo && (
+                                    <div className="bg-black/5 border-l-4 border-emerald-600 rounded px-2 py-1 mb-1.5 text-[11px]">
+                                      <div className="font-bold text-emerald-900">{msg.replyTo.senderName}</div>
+                                      <div className="text-slate-600 truncate">{msg.replyTo.text}</div>
+                                    </div>
+                                  )}
+
+                                  {msg.image && (
+                                    <img
+                                      src={msg.image}
+                                      alt="Camera"
+                                      onClick={(e) => { e.stopPropagation(); openBillView({ image: msg.image, title: `Ảnh của ${msg.senderName}`, date: fmtTime(msg.createdAt), totalBill: 0 }); }}
+                                      className="rounded-xl max-h-60 object-cover mb-1.5 cursor-zoom-in border border-black/10"
+                                    />
+                                  )}
+                                  {msg.imageExpired && !msg.image && (
+                                    <div className="text-[11px] italic text-slate-400 bg-slate-100 rounded-lg px-2.5 py-1.5 mb-1">🖼️ Ảnh đã hết hạn lưu trữ (quá 30 ngày)</div>
+                                  )}
+
+                                  {msg.location && (
+                                    <a
+                                      href={`https://www.google.com/maps?q=${msg.location.lat},${msg.location.lng}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="block bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 mb-1 hover:bg-emerald-100"
+                                    >
+                                      <div className="text-xs font-extrabold text-emerald-900">📍 Vị trí đã chia sẻ</div>
+                                      <div className="text-[11px] text-emerald-700 underline mt-0.5">Mở trên Google Maps ↗</div>
+                                    </a>
+                                  )}
+
+                                  {msg.poll && (
+                                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 mb-1 min-w-[210px] space-y-1.5">
+                                      <div className="text-xs font-extrabold text-amber-950">📊 {msg.poll.question}</div>
+                                      {(msg.poll.options || []).map((opt, oi) => {
+                                        const votes = msg.poll.votes || {};
+                                        const count = Object.values(votes).filter(v => v === oi).length;
+                                        const myVote = votes[currentChatMember.id] === oi;
+                                        return (
+                                          <button
+                                            key={oi}
+                                            type="button"
+                                            onClick={(e) => { e.stopPropagation(); handleVotePoll(msg, oi); }}
+                                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold flex justify-between items-center border ${myVote ? 'bg-emerald-900 text-white border-emerald-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                          >
+                                            <span>{opt}</span>
+                                            <span className="font-bold text-[11px]">{count}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  {msg.event && (
+                                    <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-2.5 mb-1 min-w-[210px] space-y-1">
+                                      <div className="text-xs font-extrabold text-indigo-950">📅 {msg.event.title}</div>
+                                      {msg.event.time && <div className="text-[11px] text-indigo-800">🕒 {msg.event.time}</div>}
+                                      {msg.event.place && <div className="text-[11px] text-indigo-800">📍 {msg.event.place}</div>}
+                                      <div className="flex items-center justify-between pt-1.5 border-t border-indigo-200/70 mt-1">
+                                        <span className="text-[11px] font-bold text-indigo-900">👥 {Object.keys(msg.event.going || {}).length} người tham gia</span>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => { e.stopPropagation(); handleToggleEvent(msg); }}
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${msg.event.going?.[currentChatMember.id] ? 'bg-emerald-700 text-white' : 'bg-white text-indigo-900 border border-indigo-300'}`}
+                                        >
+                                          {msg.event.going?.[currentChatMember.id] ? '✓ Đã đăng ký' : '+ Tham gia'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {msg.text && <div className="text-sm whitespace-pre-wrap break-words">{msg.text}</div>}
+
+                                  <div className="flex items-center justify-end gap-2 mt-1">
+                                    {reacts.length > 0 && (
+                                      <div className="flex flex-wrap gap-1 mr-auto">
+                                        {Array.from(new Set(reacts)).map(em => (
+                                          <span key={em} className="px-1.5 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] shadow-sm">
+                                            {em} {reacts.filter(x => x === em).length}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    <span className="text-[10px] text-slate-500">{fmtTime(msg.createdAt)}</span>
+                                  </div>
+                                </div>
+
+                                {/* Thanh thả cảm xúc & Trả lời: CHỈ HIỆN KHI ẤN HOẶC GIỮ TIN NHẮN */}
+                                {isActive && (
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="mt-1.5 inline-flex items-center gap-1 bg-white border border-slate-200 rounded-full px-2 py-1 shadow-lg z-10"
+                                  >
+                                    {REACTIONS.map(em => (
+                                      <button
+                                        key={em}
+                                        type="button"
+                                        onClick={() => handleReactMsg(msg, em)}
+                                        className={`w-8 h-8 rounded-full flex items-center justify-center text-base transition-transform hover:scale-125 ${myReact === em ? 'bg-emerald-100 ring-1 ring-emerald-500' : 'hover:bg-slate-100'}`}
+                                      >
+                                        {em}
+                                      </button>
+                                    ))}
+                                    <span className="w-px h-5 bg-slate-200 mx-0.5"></span>
+                                    <button
+                                      type="button"
+                                      onClick={() => { setReplyTo(msg); setActiveMsgId(null); }}
+                                      className="px-2.5 h-8 rounded-full bg-slate-100 hover:bg-emerald-100 text-emerald-900 text-xs font-bold whitespace-nowrap"
+                                    >
+                                      ↩️ Trả lời
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </React.Fragment>
+                          );
+                        })}
+                        <div ref={chatEndRef} />
+                      </div>
+
+                      {/* Thanh Reply */}
+                      {replyTo && (
+                        <div className="bg-emerald-50 border-t border-emerald-200 px-3 py-1.5 flex items-center justify-between text-xs shrink-0">
+                          <div className="truncate">Đang trả lời <strong>{replyTo.senderName}</strong>: {replyTo.text || 'Đính kèm'}</div>
+                          <button onClick={() => setReplyTo(null)} className="font-bold text-slate-500 px-2">✕</button>
+                        </div>
+                      )}
+
+                      {/* Ngăn kéo đính kèm kiểu WhatsApp */}
+                      {showAttach && (
+                        <div className="bg-slate-50 border-t border-slate-200 p-3 grid grid-cols-4 gap-2 text-center shrink-0">
+                          <button onClick={() => camInputRef.current?.click()} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📷</span><span className="text-[11px] font-bold">Camera</span>
+                          </button>
+                          <button onClick={handleShareLocation} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📍</span><span className="text-[11px] font-bold">Vị trí</span>
+                          </button>
+                          <button onClick={() => { setShowAttach(false); setPollModal({ open: true, q: '', opts: ['', ''] }); }} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📊</span><span className="text-[11px] font-bold">Poll</span>
+                          </button>
+                          <button onClick={() => { setShowAttach(false); setEventModal({ open: true, title: '', time: '', place: '' }); }} className="flex flex-col items-center gap-1 p-2 rounded-xl bg-white border border-slate-200 hover:bg-emerald-50">
+                            <span className="text-xl">📅</span><span className="text-[11px] font-bold">Event</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Ô nhập tin nhắn */}
+                      <form onSubmit={(e) => { e.preventDefault(); if (chatText.trim()) sendChatMsg({ text: chatText.trim() }); }}
+                        className="bg-white border-t border-slate-200 p-2.5 flex items-center gap-2 shrink-0">
+                        <input ref={camInputRef} type="file" accept="image/*" capture="environment" onChange={handleCameraCapture} className="hidden" />
+                        <button type="button" onClick={() => setShowAttach(p => !p)} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-lg font-bold shrink-0">{showAttach ? '✕' : '➕'}</button>
+                        <button type="button" onClick={() => camInputRef.current?.click()} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-lg shrink-0" title="Chụp ảnh Camera">📷</button>
+                        <input type="text" placeholder="Nhắn tin cho Trùm Group..." value={chatText} onChange={e => setChatText(e.target.value)}
+                          className="flex-1 bg-slate-100 rounded-full px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+                        <button type="submit" className="px-4 h-10 rounded-full bg-emerald-900 hover:bg-emerald-950 text-white font-bold text-sm shrink-0">Gửi</button>
+                      </form>
+                    </>
+                  )}
+                </div>
+              )}
             </main>
           </div>
-
-          {/* MODAL GỌI JITSI MEET */}
-          {callModal && (
-            <div className="fixed inset-0 bg-slate-950/90 z-50 flex flex-col p-3">
-              <div className="flex items-center justify-between text-white mb-2 px-1">
-                <div className="font-extrabold text-sm">{callModal === 'video' ? '📹 Video Call' : '📞 Voice Call'} — Trùm Group (Jitsi Meet)</div>
-                <div className="flex gap-2">
-                  <a href={`https://meet.jit.si/${JITSI_ROOM}`} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs font-bold">Mở tab mới ↗</a>
-                  <button onClick={() => setCallModal(null)} className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold">✕ Kết thúc</button>
-                </div>
-              </div>
-              <iframe
-                src={`https://meet.jit.si/${JITSI_ROOM}#userInfo.displayName="${encodeURIComponent(currentChatMember?.name || 'ThanhVien')}"&config.startWithVideoMuted=${callModal === 'audio' ? 'true' : 'false'}`}
-                allow="camera; microphone; fullscreen; display-capture"
-                className="w-full flex-1 rounded-2xl border border-white/15 bg-black"
-              />
-            </div>
-          )}
 
           {/* MODAL TẠO POLL */}
           {pollModal.open && (
