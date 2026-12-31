@@ -941,7 +941,7 @@
                 </div>
               )}
 
-              {/* TAB 3: CÔNG NỢ & BẢNG VÀNG VINH DANH (CHUẨN FICO 300-850) */}
+              {/* TAB 3: CÔNG NỢ & BẢNG VÀNG VINH DANH (CHUẨN FICO 300-850 - KHÔNG CUỘN NGANG) */}
               {tab === 'congno' && (
                 <div className="space-y-6">
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -964,24 +964,24 @@
                     </div>
                   </div>
 
-                  <div className="bg-white rounded-2xl p-5 shadow-sm border border-amber-300/60 overflow-x-auto">
+                  <div className="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-amber-300/60">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
                       <div className="flex items-center gap-2">
                         <span className="text-xl">🏆</span>
                         <h2 className="text-lg font-extrabold text-amber-900">Bảng Vàng Vinh Danh & Tổng Hợp Công Nợ</h2>
                       </div>
-                      <span className="text-xs text-amber-700/90 italic">* Xếp hạng theo Điểm Tín Nhiệm FICO (300 – 850đ). Bấm điểm để xem chi tiết.</span>
+                      <span className="text-xs text-amber-700/90 italic">* Xếp hạng FICO (300–850đ). Bấm điểm xem chi tiết.</span>
                     </div>
-                    <table className="w-full text-left text-sm whitespace-nowrap">
-                      <thead className="text-xs text-amber-900/70 uppercase bg-amber-50/70 border-b border-amber-200/70">
+                    <table className="w-full text-left text-xs sm:text-sm">
+                      <thead className="text-[11px] text-amber-900/70 uppercase bg-amber-50/70 border-b border-amber-200/70">
                         <tr>
-                          <th className="py-2.5 px-3 text-center w-14">Hạng</th>
-                          <th className="py-2.5 px-3">Thành viên</th>
-                          <th className="py-2.5 px-3">Điểm tín nhiệm</th>
-                          <th className="py-2.5 px-3">Đã ứng (Trả Bill)</th>
-                          <th className="py-2.5 px-3">Tiền ăn thực tế</th>
-                          <th className="py-2.5 px-3">Đã trả / Đã thu nợ</th>
-                          <th className="py-2.5 px-3">Trạng thái công nợ</th>
+                          <th className="py-2.5 px-2 text-center w-12">Hạng</th>
+                          <th className="py-2.5 px-2">Thành viên</th>
+                          <th className="py-2.5 px-2">Điểm tín nhiệm</th>
+                          <th className="py-2.5 px-2">Trạng thái công nợ</th>
+                          <th className="py-2.5 px-2">Đã ứng</th>
+                          <th className="py-2.5 px-2">Tiền ăn</th>
+                          <th className="py-2.5 px-2">Đã trả / Thu</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -993,34 +993,46 @@
                           const badge = cr.ranked && i < 3 ? ['🥇', '🥈', '🥉'][i] : (cr.ranked ? `#${i + 1}` : '-');
                           const bg = cr.ranked && i === 0 ? 'bg-amber-50/70 hover:bg-amber-50' : cr.ranked && i === 1 ? 'bg-slate-50/90 hover:bg-slate-100/70' : cr.ranked && i === 2 ? 'bg-orange-50/40 hover:bg-orange-50/70' : 'hover:bg-slate-50';
                           return (
-                            <tr key={m.id} className={bg}>
-                              <td className="py-3 px-3 text-center"><span className={cr.ranked && i < 3 ? 'text-lg' : 'text-xs font-bold text-slate-400'}>{badge}</span></td>
-                              <td className="py-3 px-3 font-bold text-slate-900">
+                            <tr key={m.id} className={`${bg} align-middle`}>
+                              <td className="py-2.5 px-2 text-center"><span className={cr.ranked && i < 3 ? 'text-lg' : 'text-xs font-bold text-slate-400'}>{badge}</span></td>
+                              <td className="py-2.5 px-2 font-bold text-slate-900 break-words">
                                 <div>{m.name}</div>
-                                <div className="text-[11px] font-normal text-slate-400">{st.attended} bữa tham gia</div>
+                                <div className="text-[11px] font-normal text-slate-400">{st.attended} bữa</div>
                               </td>
-                              <td className="py-3 px-3">
+                              <td className="py-2.5 px-2">
                                 {cr.ranked ? (
                                   <button type="button"
                                     onMouseEnter={(e) => { if (!scorePop?.pin) setScorePop({ ...popPos(e, 165, 250), memberId: m.id, name: m.name, credit: cr, pin: false }); }}
                                     onMouseLeave={() => setScorePop(p => (p && !p.pin ? null : p))}
                                     onClick={(e) => { e.stopPropagation(); setScorePop(p => (p?.memberId === m.id && p.pin) ? null : { ...popPos(e, 165, 250), memberId: m.id, name: m.name, credit: cr, pin: true }); }}
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs font-bold transition-all cursor-pointer ${cr.tier.cls}`}>
-                                    <span>{cr.tier.icon}</span>
-                                    <span className="font-extrabold">{cr.score}đ</span>
-                                    <span className="font-semibold opacity-90">· {cr.tier.label}</span>
+                                    className={`inline-flex flex-col items-start px-2.5 py-1 rounded-xl border text-[11px] leading-tight transition-all cursor-pointer ${cr.tier.cls}`}>
+                                    <span className="font-extrabold whitespace-nowrap">{cr.tier.icon} {cr.score}đ</span>
+                                    <span className="font-semibold opacity-90">{cr.tier.label}</span>
                                   </button>
                                 ) : (
                                   <span className="text-xs text-slate-400 italic">Chưa xếp hạng</span>
                                 )}
                               </td>
-                              <td className={`py-3 px-3 ${st.paidOut > 0 ? 'font-extrabold text-emerald-800' : 'text-slate-400'}`}>{fmtVND(st.paidOut)}</td>
-                              <td className="py-3 px-3 font-medium text-slate-700">{fmtVND(st.consumed)}</td>
-                              <td className="py-3 px-3 text-xs text-slate-500">Trả: <strong>{fmtVND(st.settledOut)}</strong> • Thu: <strong>{fmtVND(st.settledIn)}</strong></td>
-                              <td className="py-3 px-3 font-bold">
-                                {st.net > 0 && <span className="text-emerald-700">Được nhận lại +{fmtVND(st.net)}</span>}
-                                {st.net < 0 && <span className="text-rose-600">Cần đóng thêm -{fmtVND(Math.abs(st.net))}</span>}
-                                {st.net === 0 && <span className="text-slate-400 font-semibold">Đã hết nợ (0đ)</span>}
+                              <td className="py-2.5 px-2 font-bold leading-snug">
+                                {st.net > 0 && (
+                                  <div className="text-emerald-700">
+                                    <span className="block text-[11px] font-semibold">Được nhận lại</span>
+                                    <span className="whitespace-nowrap">+{fmtVND(st.net)}</span>
+                                  </div>
+                                )}
+                                {st.net < 0 && (
+                                  <div className="text-rose-600">
+                                    <span className="block text-[11px] font-semibold">Cần đóng thêm</span>
+                                    <span className="whitespace-nowrap">-{fmtVND(Math.abs(st.net))}</span>
+                                  </div>
+                                )}
+                                {st.net === 0 && <span className="text-slate-400 font-semibold text-xs">Hết nợ (0đ)</span>}
+                              </td>
+                              <td className={`py-2.5 px-2 whitespace-nowrap ${st.paidOut > 0 ? 'font-extrabold text-emerald-800' : 'text-slate-400'}`}>{fmtVND(st.paidOut)}</td>
+                              <td className="py-2.5 px-2 font-medium text-slate-700 whitespace-nowrap">{fmtVND(st.consumed)}</td>
+                              <td className="py-2.5 px-2 text-[11px] text-slate-500 leading-snug whitespace-nowrap">
+                                <div>Trả: <strong className="text-slate-700">{fmtVND(st.settledOut)}</strong></div>
+                                <div>Thu: <strong className="text-slate-700">{fmtVND(st.settledIn)}</strong></div>
                               </td>
                             </tr>
                           );
